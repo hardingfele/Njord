@@ -2326,8 +2326,9 @@ const LC = { g: "#3fbf5f", a: "#f0b23a", r: "#e0453a" };
 function endIcon(w){
   const W = 90, H = 60, cx = 45;
   let s = '<svg class="rwIco" viewBox="0 0 ' + W + ' ' + H + '" aria-hidden="true">' +
-    '<rect x="' + (cx - 5) + '" y="10" width="10" height="40" rx="1.5" fill="#7b8496"/>' +
-    '<line x1="' + cx + '" y1="13" x2="' + cx + '" y2="47" stroke="rgba(255,255,255,.6)" stroke-width="0.8" stroke-dasharray="3 3"/>';
+    '<rect class="rwHard" x="' + (cx - 4.5) + '" y="10" width="9" height="40" rx="1"/>' +
+    '<line class="rwThr" x1="' + (cx - 3) + '" y1="13" x2="' + (cx + 3) + '" y2="13"/><line class="rwThr" x1="' + (cx - 3) + '" y1="47" x2="' + (cx + 3) + '" y2="47"/>' +
+    '<line class="rwCL" x1="' + cx + '" y1="16" x2="' + cx + '" y2="44"/>';
   const arrow = (x1, y1, x2, y2, col) => {
     const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1, ux = dx/d, uy = dy/d;
     return '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + (x2 - ux*4) + '" y2="' + (y2 - uy*4) + '" stroke="' + col + '" stroke-width="2.4" stroke-linecap="round"/>' +
