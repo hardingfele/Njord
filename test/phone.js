@@ -1922,6 +1922,99 @@ function avLoad(force){
     })
     .catch(() => { AV.err = "Airport weather couldn’t be loaded right now."; })
     .finally(() => { AV.key = key; AV.at = Date.now(); AV.busy = false; renderAviation(); if(avOpenNow()) avDraw(); });
+  /* step 6: hazards (G-AIRMETs, SIGMETs) and pilot reports near here */
+  const q = "?lat=" + lat.toFixed(2) + "&lon=" + lng.toFixed(2);
+  cachedJSON(RELAY + "/hazards" + q, force ? 0 : 5*60e3)
+    .then(j => { AV.hz = Array.isArray(j) ? j : []; AV.hzErr = ""; })
+    .catch(() => { AV.hz = AV.hz || null; AV.hzErr = "Hazards couldn’t be loaded right now."; })
+    .finally(() => { renderAviation(); if(avOpenNow()) avDraw(); });
+  cachedJSON(RELAY + "/pirep" + q, force ? 0 : 5*60e3)
+    .then(j => {
+      AV.pr = (Array.isArray(j) ? j : []).filter(r => r && isFinite(r.lat) && isFinite(r.lon))
+        .map(r => Object.assign({}, r, { km: kmBetween(lat, lng, r.lat, r.lon), brg: bearing(lat, lng, r.lat, r.lon) }))
+        .filter(r => r.km <= 100*1.852).sort((a, b) => (b.obsTime || 0) - (a.obsTime || 0));
+      AV.prErr = "";
+    })
+    .catch(() => { AV.pr = AV.pr || null; AV.prErr = "Pilot reports couldn’t be loaded right now."; })
+    .finally(() => { if(avOpenNow()) avDraw(); });
+}
+/* ---- Hazards and pilot reports (Piloten step 6) ---- */
+/* G-AIRMET heights are strings in hundreds of feet ("080", "SFC", "FZL"); SIGMETs give feet */
+function altTxt(v, hundreds){
+  if(v == null || v === "") return "";
+  if(v === "SFC" || v === 0 && !hundreds) return "surface";
+  if(v === "FZL") return "freezing level";
+  const ft = hundreds ? +v*100 : +v;
+  if(!isFinite(ft)) return String(v);
+  return ft >= 18000 ? "FL" + String(Math.round(ft/100)).padStart(3, "0") : ft.toLocaleString("en-US") + " ft";
+}
+function hzRange(h){
+  const H = h.kind === "gairmet";
+  if(h.hazard === "M_FZLVL") return "freezing levels " + altTxt(h.base, H) + " to " + altTxt(h.top, H);
+  let b = altTxt(h.base, H), t = altTxt(h.top, H);
+  if(h.base === "FZL" && h.fzlbase != null) b = "freezing level (" + altTxt(h.fzlbase, true) + "–" + altTxt(h.fzltop, true) + ")";
+  return b && t ? b + " to " + t : t ? "up to " + t : b ? "from " + b : "";
+}
+const HZ_NAME = { IFR: "IFR conditions", MT_OBSC: "Mountains obscured", "TURB-HI": "Turbulence (high)", "TURB-LO": "Turbulence (low)",
+  ICE: "Icing", M_FZLVL: "Multiple freezing levels", LLWS: "Low-level wind shear", SFC_WND: "Surface wind over 30 kt",
+  TURB: "Turbulence", CONVECTIVE: "Thunderstorms", TS: "Thunderstorms", TSGR: "Thunderstorms with hail", VA: "Volcanic ash", MTW: "Mountain waves",
+  TC: "Tropical cyclone", DS: "Duststorm", SS: "Sandstorm", RDOACT: "Radioactive cloud", "MTN OBSCN": "Mountains obscured" };
+function hzTitle(h){
+  let n = HZ_NAME[h.hazard] || String(h.hazard || "Hazard");
+  const sev = String(h.severity || "");
+  if(h.kind === "gairmet" && /MOD/.test(sev)) n = "Moderate " + n.charAt(0).toLowerCase() + n.slice(1);
+  if(h.kind !== "gairmet" && /^(TURB|ICE)$/.test(h.hazard)) n = "Severe " + n.toLowerCase();
+  return n;
+}
+function hzSrc(h){
+  if(h.kind === "gairmet") return "G-AIRMET";
+  if(h.kind === "isigmet") return "SIGMET" + (h.fir ? " · " + h.fir : "");
+  if(h.hazard === "CONVECTIVE" || /CONV/.test(h.type || "")) return "Convective SIGMET";
+  return String(h.type || "SIGMET");
+}
+/* "CIG BLW 010 VIS BLW 3SM BR FG" -> "ceilings below 1,000 ft, visibility below 3 SM, mist, fog" */
+function dueWords(d){
+  if(!d) return "";
+  let t = String(d).replace(/CIG BLW (\d{3})/g, (x, n) => "ceilings below " + (+n*100).toLocaleString("en-US") + " ft,")
+    .replace(/VIS BLW (\d+)SM/g, "visibility below $1 SM,").replace(/\bMTNS OBSC BY\b/g, "mountains hidden by");
+  const W = { PCPN: "precipitation,", CLDS: "clouds,", BR: "mist,", FG: "fog,", HZ: "haze,", FU: "smoke,", RA: "rain,", SN: "snow,", DZ: "drizzle,", ICE: "", AND: "and" };
+  t = t.split(/\s+/).map(w => W[w] != null ? W[w] : w.length <= 4 && w === w.toUpperCase() ? w : w.toLowerCase()).join(" ");
+  return t.replace(/,\s*$/, "").replace(/,(\s*,)+/g, ",").replace(/\s+,/g, ",").trim();
+}
+function hzRow(h){
+  const red = h.kind !== "gairmet", col = red ? "#e0453a" : "#f0b23a";
+  const where = h.km === 0 ? "over " + placeName(PLACE) : Math.round(avNM(h.km)) + " NM away";
+  const bits = [hzRange(h), h.hazard === "LLWS" || h.hazard === "SFC_WND" ? "" : dueWords(h.due), h.qualifier ? String(h.qualifier).toLowerCase() : "",
+    h.to ? "until " + tDay(h.to*1000) : ""].filter(Boolean);
+  return '<div class="hzRow"><span class="hzDot" style="background:' + col + '"></span><div class="avMain">' +
+    '<div class="avId"><span class="avNm"><b>' + esc(hzTitle(h)) + '</b></span><span class="avDist">' + esc(where) + '</span></div>' +
+    '<div class="avLine">' + esc(bits.join(" · ")) + '</div><div class="avAge">' + esc(hzSrc(h)) + (h.id ? " " + esc(h.id) : "") + '</div>' +
+    (h.raw ? '<details class="hzRaw"><summary>Full text</summary><div class="aptRaw">' + esc(h.raw) + '</div></details>' : '') + '</div></div>';
+}
+const INT = { NEG: "none", TRC: "trace", "TRC-LGT": "trace to light", LGT: "light", "LGT-MOD": "light to moderate", MOD: "moderate", "MOD-SEV": "moderate to severe", SEV: "severe", EXTM: "extreme" };
+const intLvl = s => /SEV|EXTM/.test(s || "") ? "r" : /MOD/.test(s || "") ? "a" : "";
+function prRow(r){
+  const fl = r.fltLvl != null ? (r.fltLvl === 0 && r.fltLvlType !== "OTHER" ? "" : altTxt(r.fltLvl, true)) : "";
+  const phase = r.fltLvlType === "DURD" ? "descending" : r.fltLvlType === "DURC" ? "climbing" : "";
+  const head = [r.acType || "Aircraft", fl, phase].filter(Boolean).join(" · ");
+  const bits = [];
+  if(r.tbInt1 || r.tbType1){
+    const t = [INT[r.tbInt1] || r.tbInt1 || "", r.tbType1 === "CHOP" ? "chop" : r.tbType1 === "LLWS" ? "low-level wind shear" : r.tbType1 === "CAT" ? "clear-air turbulence" : "turbulence"];
+    bits.push(r.tbInt1 === "NEG" ? "no turbulence" : t.filter(Boolean).join(" ") + (r.tbFreq1 === "OCNL" ? " (occasional)" : r.tbFreq1 === "CONT" ? " (continuous)" : ""));
+  }
+  if(r.icgInt1) bits.push(r.icgInt1 === "NEG" ? "no icing" : (INT[r.icgInt1] || r.icgInt1) + " " + (r.icgType1 ? String(r.icgType1).toLowerCase() + " " : "") + "icing");
+  if(Array.isArray(r.clouds) && r.clouds.length)
+    bits.push(r.clouds.map(c => ({ FEW: "few", SCT: "scattered", BKN: "broken", OVC: "overcast" }[c.cover] || String(c.cover || "").toLowerCase()) +
+      (c.base ? " " + c.base.toLocaleString("en-US") : "") + (c.top ? (c.base ? "–" : " tops ") + c.top.toLocaleString("en-US") : "") + (c.base || c.top ? " ft" : "")).join(", "));
+  if(r.temp != null) bits.push((CONFIG.units === "imperial" ? Math.round(r.temp*9/5 + 32) + "°F (" + r.temp + "°C)" : r.temp + "°C"));
+  if(r.wspd) bits.push("wind " + pad3(r.wdir) + "° " + r.wspd + " kt");
+  if(r.wxString) bits.push(wxWords(r.wxString));
+  const lv = [intLvl(r.tbInt1), intLvl(r.icgInt1)].includes("r") || /Urgent/.test(r.pirepType || "") ? "r" : [intLvl(r.tbInt1), intLvl(r.icgInt1)].includes("a") ? "a" : "";
+  const where = r.km < 5 ? "overhead" : Math.round(avNM(r.km)) + " NM " + compassOf(r.brg);
+  return '<div class="prRow' + (lv ? " prL" + lv : "") + '"><div class="avId"><span class="avNm"><b>' + esc(head) + '</b>' + (/Urgent/.test(r.pirepType || "") ? ' <em class="prUrg">URGENT</em>' : '') +
+    '</span><span class="avDist">' + esc(where) + '</span></div>' +
+    '<div class="avLine">' + esc(bits.join(" · ") || "no conditions given") + '</div>' +
+    '<div class="avAge">' + esc(avAge({ obsTime: r.obsTime })) + ' · <span class="prRawT">' + esc(r.rawOb || "") + '</span></div></div>';
 }
 /* lowest broken/overcast layer (or vertical visibility), in feet */
 function avCeiling(m){
@@ -1970,6 +2063,8 @@ function renderAviation(){
   if(AV.list && AV.list.length) body = AV.list.slice(0, 3).map(m => avRow(m)).join("");
   else if(AV.list) body = '<div class="sub">No airport reports within about 100 km.</div>';
   else body = '<div class="sub">' + esc(AV.err || "Loading airport weather…") + '</div>';
+  const over = (AV.hz || []).filter(h => h.km === 0);
+  if(over.length) body = '<div class="avHz">⚠ Over ' + esc(placeName(PLACE)) + ': ' + esc([...new Set(over.map(hzTitle))].join(", ")) + '</div>' + body;
   el.innerHTML = '<section class="pc avCard"><h3>Aviation <span class="tapHint">airports ›</span></h3>' + body + '</section>';
   el.firstChild.onclick = e => { const r = e.target.closest(".avRow[data-id]"); avOpen(); if(r) aptOpen(r.dataset.id); };
 }
@@ -1995,7 +2090,14 @@ function avDraw(){
     h = '<section class="pc">' + AV.list.slice(0, 20).map(m => avRow(m, true)).join("") + '</section>';
     h += '<div class="avLeg">' + Object.keys(AV_CAT).map(k => '<span><b style="background:' + AV_CAT[k] + '"></b>' + k + '</span>').join("") + '</div>';
   } else h = '<section class="pc"><div class="sub">' + esc(AV.list ? "No airport reports within about 100 km." : AV.err || "Loading airport weather…") + '</div></section>';
-  h += '<div class="sub auFine">Reports from aviationweather.gov (NOAA). Distances in nautical miles. For planning only — not for navigation.</div>';
+  /* hazards on top: they matter most */
+  const hz = AV.hz;
+  h = '<section class="pc"><h3>Hazards <span class="tapHint">within 100 NM</span></h3>' +
+    (hz && hz.length ? hz.map(hzRow).join("") : '<div class="sub">' + esc(hz ? "No G-AIRMETs or SIGMETs within 100 NM." : AV.hzErr || "Loading hazards…") + '</div>') + '</section>' + h;
+  const pr = AV.pr;
+  h += '<section class="pc"><h3>Pilot reports <span class="tapHint">last 2 hours · 100 NM</span></h3>' +
+    (pr && pr.length ? pr.slice(0, 15).map(prRow).join("") : '<div class="sub">' + esc(pr ? "No pilot reports within 100 NM in the last 2 hours." : AV.prErr || "Loading pilot reports…") + '</div>') + '</section>';
+  h += '<div class="sub auFine">METARs, G-AIRMETs, SIGMETs and pilot reports from aviationweather.gov (NOAA). G-AIRMETs cover the US; SIGMETs cover the world. Distances in nautical miles. For planning only — not for navigation.</div>';
   el.querySelector(".avBody").innerHTML = h;
 }
 /* ---- Airport detail (Piloten step 4): decoded METAR, TAF timeline, raw text ----
