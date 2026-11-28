@@ -684,7 +684,7 @@ html.njWeb #aptFull { padding-top: 6px; }
 .rwEnd em { font-style: normal; color: #3fbf5f; font-weight: 700; font-size: 12px; margin-left: 4px; }
 .rwLa span { color: #f4c56a; }
 .rwLr span { color: #ff8a7e; }
-.rwIco { flex: 0 0 74px; width: 74px; height: 60px; }
+.rwIco { flex: 0 0 90px; width: 90px; height: 60px; }
 .rwIco text { font: 700 10.5px Figtree, system-ui, sans-serif; }
 .rwLim { margin-top: 8px; font-size: 13px; color: rgba(214,226,244,.85); }
 .rwLim b { display: inline-block; min-width: 38px; text-align: center; color: #fff; }
