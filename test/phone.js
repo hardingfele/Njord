@@ -2347,7 +2347,7 @@ function endIcon(w){
   }
   return s + '</svg>';
 }
-function rwyDiagram(list, m){
+function rwyDiagram(list, m, bestName){
   const L = list.filter(r => r.h != null);
   if(!L.length) return "";
   /* local flat projection around the airport, metres */
@@ -2360,51 +2360,53 @@ function rwyDiagram(list, m){
   });
   const xs = segs.flatMap(s => [s.x1, s.x2]), ys = segs.flatMap(s => [s.y1, s.y2]);
   const cx = (Math.min(...xs) + Math.max(...xs))/2, cy = (Math.min(...ys) + Math.max(...ys))/2;
-  /* fit the runways inside a circle, leaving a clear ring for the wind arrow and its label */
-  const rmax = Math.max(300, ...segs.flatMap(s => [Math.hypot(s.x1 - cx, s.y1 - cy), Math.hypot(s.x2 - cx, s.y2 - cy)]));
-  const S = 300, k = (S/2 - 86)/rmax;   // runways + their 13 px labels stay inside r = 77
-  const P = (x, y) => [S/2 + (x - cx)*k, S/2 - (y - cy)*k];
-  let g = '';
+  /* runways (and their numbers) inside a compass ring; the wind sits on the ring */
+  const S = 300, C = S/2, RING = C - 16;
+  const rmax = Math.max(250, ...segs.flatMap(s => [Math.hypot(s.x1 - cx, s.y1 - cy), Math.hypot(s.x2 - cx, s.y2 - cy)]));
+  const k = (RING - 34)/rmax;
+  const P = (x, y) => [C + (x - cx)*k, C - (y - cy)*k];
+  const f = n => n.toFixed(1);
+  let ring = '<circle cx="' + C + '" cy="' + C + '" r="' + RING + '" class="rwRing"/>';
+  for(let a = 0; a < 360; a += 30){
+    const t = a*Math.PI/180, r1 = a % 90 ? RING - 4 : RING - 8;
+    ring += '<line class="rwTick" x1="' + f(C + Math.sin(t)*RING) + '" y1="' + f(C - Math.cos(t)*RING) + '" x2="' + f(C + Math.sin(t)*r1) + '" y2="' + f(C - Math.cos(t)*r1) + '"/>';
+  }
+  ring += '<text class="rwN" x="' + C + '" y="' + (C - RING + 19) + '">N</text>';
+  let g = '', labs = '';
   segs.forEach(s => {
     const [X1, Y1] = P(s.x1, s.y1), [X2, Y2] = P(s.x2, s.y2);
-    const w = Math.max(5, Math.min(14, (s.wid || 75)*0.3048*k*1.6));
-    g += '<line x1="' + X1.toFixed(1) + '" y1="' + Y1.toFixed(1) + '" x2="' + X2.toFixed(1) + '" y2="' + Y2.toFixed(1) +
-      '" stroke="' + SURF_COL[s.surf] + '" stroke-width="' + w.toFixed(1) + '" stroke-linecap="butt"/>';
-    if(s.surf !== "T" && s.surf !== "W" && s.surf !== "D" && s.surf !== "G")
-      g += '<line x1="' + X1.toFixed(1) + '" y1="' + Y1.toFixed(1) + '" x2="' + X2.toFixed(1) + '" y2="' + Y2.toFixed(1) +
-        '" stroke="rgba(255,255,255,.55)" stroke-width="0.8" stroke-dasharray="5 4"/>';
-    /* end labels just beyond each end */
-    const dx = X2 - X1, dy = Y2 - Y1, d = Math.hypot(dx, dy) || 1, ux = dx/d, uy = dy/d;
-    g += '<text x="' + (X1 - ux*13).toFixed(1) + '" y="' + (Y1 - uy*13 + 4).toFixed(1) + '">' + esc(s.le) + '</text>';
-    if(s.he) g += '<text x="' + (X2 + ux*13).toFixed(1) + '" y="' + (Y2 + uy*13 + 4).toFixed(1) + '">' + esc(s.he) + '</text>';
+    const dx = X2 - X1, dy = Y2 - Y1, d = Math.hypot(dx, dy) || 1, ux = dx/d, uy = dy/d, nx = -uy, ny = ux;
+    const w = Math.max(3.5, Math.min(9, (s.wid || 75)*0.3048*k*1.4))/2;
+    const soft = /[TGDWS]/.test(s.surf);
+    const corner = (X, Y, sgn) => f(X + nx*w*sgn) + ',' + f(Y + ny*w*sgn);
+    g += '<polygon class="rwSurf rw' + (soft ? "Soft" : "Hard") + '" style="' + (soft ? "fill:" + SURF_COL[s.surf] + "55;stroke:" + SURF_COL[s.surf] : "") + '" points="' +
+      corner(X1, Y1, 1) + ' ' + corner(X2, Y2, 1) + ' ' + corner(X2, Y2, -1) + ' ' + corner(X1, Y1, -1) + '"/>';
+    if(!soft){
+      /* centreline and threshold bars (moved in for a displaced threshold) */
+      const ft = k*0.3048, t1 = Math.min(d*0.3, (s.d1 || 0)*ft), t2 = Math.min(d*0.3, (s.d2 || 0)*ft);
+      const a1x = X1 + ux*(t1 + 3), a1y = Y1 + uy*(t1 + 3), a2x = X2 - ux*(t2 + 3), a2y = Y2 - uy*(t2 + 3);
+      if(d > 24) g += '<line class="rwCL" x1="' + f(a1x + ux*3) + '" y1="' + f(a1y + uy*3) + '" x2="' + f(a2x - ux*3) + '" y2="' + f(a2y - uy*3) + '"/>';
+      [[X1 + ux*t1, Y1 + uy*t1], [X2 - ux*t2, Y2 - uy*t2]].forEach(([tx, ty]) =>
+        g += '<line class="rwThr" x1="' + f(tx + nx*w*0.8) + '" y1="' + f(ty + ny*w*0.8) + '" x2="' + f(tx - nx*w*0.8) + '" y2="' + f(ty - ny*w*0.8) + '"/>');
+    }
+    /* numbers just beyond each end; the favoured one in green */
+    const lab = (X, Y, sx, sy, name) => name ? '<text class="rwNum' + (name === bestName ? ' rwFav' : '') + '" x="' + f(X + sx*10) + '" y="' + f(Y + sy*10 + 3.5) + '">' + esc(name) + '</text>' : '';
+    labs += lab(X1, Y1, -ux, -uy, s.le) + lab(X2, Y2, ux, uy, s.he);
   });
-  /* wind: an arrow coming in from where the wind blows from */
+  /* wind: a small arrow on the ring at its bearing, pointing in */
   let wa = '';
   if(+m.wspd && m.wdir != null && m.wdir !== "VRB"){
-    const t = +m.wdir*Math.PI/180, R0 = S/2 - 2, R1 = S/2 - 60;   // arrow from r = 148 in to r = 90
-    const ax = S/2 + Math.sin(t)*R0, ay = S/2 - Math.cos(t)*R0, bx = S/2 + Math.sin(t)*R1, by = S/2 - Math.cos(t)*R1;
-    const hx = -Math.sin(t), hy = Math.cos(t), nx = Math.cos(t), ny = Math.sin(t);
-    wa = '<g class="rwWind"><line x1="' + ax.toFixed(1) + '" y1="' + ay.toFixed(1) + '" x2="' + bx.toFixed(1) + '" y2="' + by.toFixed(1) + '"/>' +
-      '<path d="M' + (bx + hx*2).toFixed(1) + ' ' + (by + hy*2).toFixed(1) + ' L' + (bx - hx*9 + nx*6).toFixed(1) + ' ' + (by - hy*9 + ny*6).toFixed(1) +
-      ' L' + (bx - hx*9 - nx*6).toFixed(1) + ' ' + (by - hy*9 - ny*6).toFixed(1) + 'Z"/>';
-    /* level text: "270° 5 kt" on the upper side of the arrow, "from the W" on the lower
-       side (left and right of it when the arrow is vertical) */
-    const mx = (ax + bx)/2, my = (ay + by)/2;
-    let px = -(by - ay), py = bx - ax; const pl = Math.hypot(px, py) || 1; px /= pl; py /= pl;
-    if(py > 0 || (py === 0 && px > 0)){ px = -px; py = -py; }          // (px, py) points up / left
-    const lab = (x, y, nx, cls, t) => {
-      const anchor = Math.abs(nx) < 0.45 ? "middle" : nx < 0 ? "end" : "start";
-      /* keep it inside the picture (about 6.6 px per character at this size) */
-      const w = t.length*6.6, left = anchor === "end" ? x - w : anchor === "middle" ? x - w/2 : x;
-      x += Math.max(0, 3 - left) - Math.max(0, left + w - (S - 3));
-      y = Math.max(12, Math.min(S - 4, y + 4));
-      return '<text class="' + cls + '" style="text-anchor:' + anchor + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) + '">' + esc(t) + '</text>';
-    };
-    wa += lab(mx + px*12, my + py*12, px, "rwWt", avWind(m)) +
-          lab(mx - px*12, my - py*12, -px, "rwWt rwWf", "from the " + compassOf(+m.wdir)) + '</g>';
+    const t = +m.wdir*Math.PI/180, sx = Math.sin(t), sy = -Math.cos(t);
+    const r0 = RING + 6, r1 = RING - 20, bx = C + sx*r1, by = C + sy*r1, hx = -sx, hy = -sy, px = -hy, py = hx;
+    wa = '<g class="rwWind"><line x1="' + f(C + sx*r0) + '" y1="' + f(C + sy*r0) + '" x2="' + f(bx - hx*5) + '" y2="' + f(by - hy*5) + '"/>' +
+      '<path d="M' + f(bx) + ' ' + f(by) + ' L' + f(bx - hx*8 + px*4.5) + ' ' + f(by - hy*8 + py*4.5) + ' L' + f(bx - hx*8 - px*4.5) + ' ' + f(by - hy*8 - py*4.5) + 'Z"/></g>';
   }
-  return '<svg class="rwSvg" viewBox="0 0 ' + S + ' ' + S + '" role="img" aria-label="Runway diagram">' +
-    '<text class="rwN" x="' + (S - 14) + '" y="18">N↑</text>' + g + wa + '</svg>';
+  /* scale bar: 1,000 ft (or 2,000 / 500 so it stays a sensible length) */
+  let sc = 1000; while(sc*0.3048*k > 70) sc /= 2; while(sc*0.3048*k < 22) sc *= 2;
+  const sl = sc*0.3048*k;
+  const bar = '<g class="rwScale"><line x1="6" y1="' + (S - 8) + '" x2="' + f(6 + sl) + '" y2="' + (S - 8) + '"/><line x1="6" y1="' + (S - 11) + '" x2="6" y2="' + (S - 5) + '"/>' +
+    '<line x1="' + f(6 + sl) + '" y1="' + (S - 11) + '" x2="' + f(6 + sl) + '" y2="' + (S - 5) + '"/><text x="6" y="' + (S - 14) + '">' + sc.toLocaleString("en-US") + ' ft</text></g>';
+  return '<svg class="rwSvg" viewBox="0 0 ' + S + ' ' + S + '" role="img" aria-label="Runway diagram">' + ring + g + labs + wa + bar + '</svg>';
 }
 function rwyBlock(rows, m){
   if(rows === null) return '<div class="sub">Loading runways…</div>';
@@ -2420,7 +2422,7 @@ function rwyBlock(rows, m){
   ends.forEach(e => e.w = windFor(e, m));
   const windy = +m.wspd && m.wdir != null && m.wdir !== "VRB";
   const best = windy ? ends.reduce((a, b) => b.w.score > a.w.score ? b : a, ends[0]) : null;
-  let h = rwyDiagram(list, m);
+  let h = rwyDiagram(list, m, best && best.name);
   h += '<div class="rwList">' + list.map(r => {
     const info = [r.le + (r.he ? "/" + r.he : ""), r.len ? r.len.toLocaleString("en-US") + (r.wid ? " × " + r.wid : "") + " ft" : "", SURF[r.surf], r.lit ? "lighted" : ""].filter(Boolean);
     const rows2 = ends.filter(e => e.r === r).map(e => {
@@ -2457,7 +2459,8 @@ function aptDraw(){
   h += '<section class="pc"><h3>Now <span class="tapHint">' + esc(avAge(m)) + '</span></h3><div class="aptKV">' +
     rows.map(r => '<div><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join("") + '</div>' +
     '<div class="aptRaw">' + esc(m.rawOb || "") + '</div></section>';
-  h += '<section class="pc"><h3>Runways <span class="tapHint">' + esc(avWind(m)) + '</span></h3>' + rwyBlock(APT.rwy, m) + '</section>';
+  const wHint = avWind(m) + (+m.wspd && m.wdir != null && m.wdir !== "VRB" ? " · from the " + compassOf(+m.wdir) : "");
+  h += '<section class="pc"><h3>Runways <span class="tapHint rwHint">' + esc(wHint) + '</span></h3>' + rwyBlock(APT.rwy, m) + '</section>';
   h += '<section class="pc"><h3>Forecast (TAF)</h3>' + tafBlock(APT.taf, m) + '</section>';
   h += '<div class="sub auFine">From aviationweather.gov (NOAA). For planning only — not for navigation.</div>';
   el.querySelector(".aptBody").innerHTML = h;

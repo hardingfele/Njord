@@ -667,17 +667,26 @@ html.njWeb #aptFull { padding-top: 6px; }
 .tafPt .avCat { background-image: repeating-linear-gradient(45deg, rgba(0,0,0,.22) 0 3px, transparent 3px 6px); }
 
 /* ---- build 58: runways ---- */
-.rwSvg { display: block; width: 100%; max-width: 340px; margin: 0 auto 6px; }
-.rwSvg text { fill: #fff; font: 700 11px Figtree, system-ui, sans-serif; text-anchor: middle; paint-order: stroke; stroke: rgba(11,17,29,.85); stroke-width: 3px; }
-.rwSvg .rwN { fill: rgba(180,198,226,.75); font-size: 10px; font-weight: 600; }
-.rwWind line { stroke: #7fd3ff; stroke-width: 2.5; stroke-linecap: round; }
+.rwSvg { display: block; width: 100%; max-width: 320px; margin: 0 auto 4px; }
+.rwRing { fill: rgba(255,255,255,.015); stroke: rgba(160,190,235,.16); stroke-width: 1; }
+.rwTick { stroke: rgba(160,190,235,.28); stroke-width: 1; }
+.rwSvg text { font-family: Figtree, system-ui, sans-serif; text-anchor: middle; }
+.rwSvg .rwN { fill: rgba(180,198,226,.55); font-size: 9.5px; font-weight: 600; }
+.rwHard { fill: #3c4454; stroke: #a3acbd; stroke-width: .7; stroke-linejoin: round; }
+.rwSoft { stroke-width: .9; stroke-dasharray: 3 2; stroke-linejoin: round; }
+.rwCL { stroke: rgba(255,255,255,.55); stroke-width: .6; stroke-dasharray: 4 3; }
+.rwThr { stroke: rgba(255,255,255,.8); stroke-width: 1.1; }
+.rwSvg .rwNum { fill: rgba(232,238,248,.88); font-size: 9.5px; font-weight: 600; letter-spacing: .02em; }
+.rwSvg .rwFav { fill: #4fd26a; font-weight: 700; }
+.rwWind line { stroke: #7fd3ff; stroke-width: 1.8; stroke-linecap: round; }
 .rwWind path { fill: #7fd3ff; }
+.rwScale line { stroke: rgba(180,198,226,.5); stroke-width: 1; }
+.rwScale text { fill: rgba(180,198,226,.55); font-size: 8.5px; text-anchor: start !important; }
+.rwHint { text-transform: none; letter-spacing: 0; }
 .rwRw { padding: 7px 0; border-top: 1px solid rgba(160,190,235,.08); }
 .rwRw:first-child { border-top: 0; }
 .rwInfo { font-size: 13px; font-weight: 600; color: #fff; margin-bottom: 3px; }
 .rwInfo small { font-weight: 400; color: rgba(180,198,226,.65); }
-.rwSvg .rwWt { fill: #bfe8ff; font-size: 11.5px; font-weight: 700; }
-.rwSvg .rwWf { font-weight: 500; fill: rgba(191,232,255,.85); }
 .rwEnd { display: flex; gap: 10px; align-items: center; font-size: 13px; color: rgba(214,226,244,.85); padding: 4px 0; }
 .rwEnd b { color: #fff; font-weight: 700; font-size: 14px; }
 .rwEnd span { display: block; }
