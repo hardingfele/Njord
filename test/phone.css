@@ -676,9 +676,16 @@ html.njWeb #aptFull { padding-top: 6px; }
 .rwRw:first-child { border-top: 0; }
 .rwInfo { font-size: 13px; font-weight: 600; color: #fff; margin-bottom: 3px; }
 .rwInfo small { font-weight: 400; color: rgba(180,198,226,.65); }
-.rwEnd { display: flex; gap: 10px; font-size: 13px; color: rgba(214,226,244,.85); padding: 2px 0; }
-.rwEnd b { flex: 0 0 34px; color: #fff; font-weight: 700; }
-.rwBest em { font-style: normal; color: #3fbf5f; font-weight: 700; }
-.rwTail span { color: rgba(255,190,150,.9); }
 .rwSvg .rwWt { fill: #bfe8ff; font-size: 11.5px; font-weight: 700; }
 .rwSvg .rwWf { font-weight: 500; fill: rgba(191,232,255,.85); }
+.rwEnd { display: flex; gap: 10px; align-items: center; font-size: 13px; color: rgba(214,226,244,.85); padding: 4px 0; }
+.rwEnd b { color: #fff; font-weight: 700; font-size: 14px; }
+.rwEnd span { display: block; }
+.rwEnd em { font-style: normal; color: #3fbf5f; font-weight: 700; font-size: 12px; margin-left: 4px; }
+.rwLa span { color: #f4c56a; }
+.rwLr span { color: #ff8a7e; }
+.rwIco { flex: 0 0 74px; width: 74px; height: 60px; }
+.rwIco text { font: 700 10.5px Figtree, system-ui, sans-serif; }
+.rwLim { margin-top: 8px; font-size: 13px; color: rgba(214,226,244,.85); }
+.rwLim b { display: inline-block; min-width: 38px; text-align: center; color: #fff; }
+.rwLim button { width: 26px; height: 26px; border-radius: 13px; border: 1px solid rgba(160,190,235,.3); background: rgba(255,255,255,.06); color: #fff; font: 600 15px/1 Figtree, system-ui, sans-serif; padding: 0; }

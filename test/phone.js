@@ -2012,6 +2012,12 @@ function aptOpen(id){
     el.innerHTML = '<div class="gfTop"><button class="rdB" id="aptBack">‹ Airports</button><span class="gfTitle aptSub"></span></div><div class="aptBody"></div>';
     document.body.appendChild(el);
     $("aptBack").onclick = aptClose;
+    el.addEventListener("click", e => {
+      const b = e.target.closest(".rwLim button"); if(!b) return;
+      const key = b.dataset.l === "x" ? XW_KEY : TW_KEY, cur = b.dataset.l === "x" ? xwLimit() : twLimit();
+      try { localStorage.setItem(key, String(Math.max(1, Math.min(50, cur + +b.dataset.d)))); } catch(err){}
+      aptDraw();
+    });
   }
   el.hidden = false; el.scrollTop = 0;
   APT.id = id; APT.taf = null; APT.tafErr = ""; APT.rwy = null;
@@ -2183,17 +2189,61 @@ function comps(wdir, spd, h){
   const a = (wdir - h)*Math.PI/180;
   return { head: spd*Math.cos(a), cross: spd*Math.sin(a) };
 }
+/* the pilot's limits (Piloten; kept on this device). Colours: green under 75 %
+   of the limit, amber from 75 %, red at or over it. Tailwind is amber from 1 kt. */
+const XW_KEY = "njord.xwLimit", TW_KEY = "njord.twLimit";
+const lim = (k, d) => { try { const v = +localStorage.getItem(k); return v > 0 ? v : d; } catch(e){ return d; } };
+const xwLimit = () => lim(XW_KEY, 15), twLimit = () => lim(TW_KEY, 10);
+const lvl = (v, L) => v >= L ? "r" : v >= 0.75*L ? "a" : "g";
+/* worst-case rounding, like Spin-a-Wind: crosswind and tailwind up, headwind down
+   (0.15 kt slack so a wind straight down the runway doesn't round up to 1 kt) */
+const up = v => Math.max(0, Math.ceil(v - 0.15)), down = v => Math.max(0, Math.floor(v));
 function windFor(end, m){
   const spd = +m.wspd || 0, g = +m.wgst || 0;
-  if(!spd) return { txt: "Calm", score: 0 };
-  if(m.wdir === "VRB" || m.wdir == null)
-    return { txt: "Variable — crosswind up to " + Math.max(spd, g) + " kt", score: 0 };
+  if(!spd) return { txt: "Calm", score: 0, calm: true };
+  if(m.wdir === "VRB" || m.wdir == null){
+    const x = Math.max(spd, g);
+    return { txt: "Variable — crosswind up to " + x + " kt", score: 0, vrb: true, xw: x, xc: lvl(x, xwLimit()) };
+  }
   const c = comps(+m.wdir, spd, end.h), cg = g ? comps(+m.wdir, g, end.h) : null;
-  const hw = Math.round(c.head), xw = Math.round(Math.abs(c.cross));
-  const bits = [hw >= 0 ? (hw ? "headwind " + hw + " kt" : "no headwind") : "tailwind " + (-hw) + " kt"];
-  bits.push(xw ? "crosswind " + xw + " kt from the " + (c.cross > 0 ? "right" : "left") : "no crosswind");
-  if(cg && Math.round(Math.abs(cg.cross)) > xw) bits.push("gusts " + Math.round(Math.abs(cg.cross)) + " kt across");
-  return { txt: bits.join(", "), score: c.head - Math.abs(c.cross)*0.25, tail: hw < 0 };
+  const head = c.head >= 0 ? down(c.head) : 0, tail = c.head < 0 ? up(-c.head) : 0;
+  const xw = up(Math.abs(c.cross)), xg = cg ? up(Math.abs(cg.cross)) : 0;
+  const right = c.cross > 0;
+  const bits = [tail ? "tailwind " + tail + " kt" : head ? "headwind " + head + " kt" : "no headwind"];
+  bits.push(xw ? "crosswind " + xw + " kt from the " + (right ? "right" : "left") : "no crosswind");
+  if(xg > xw) bits.push("gusts " + xg + " kt across");
+  const tg = cg && cg.head < 0 ? up(-cg.head) : tail;
+  return { txt: bits.join(", "), score: c.head - Math.abs(c.cross)*0.25, tail: !!tail,
+    head, tailKt: tail, xw, xg, right,
+    xc: lvl(Math.max(xw, xg), xwLimit()), tc: tail ? (tg >= twLimit() ? "r" : "a") : "g" };
+}
+/* runway-up icon: the runway, an along-runway arrow (head: from beyond the far end
+   toward you; tail: from behind you) and a crosswind arrow on the side the wind
+   comes from, each with its knots */
+const LC = { g: "#3fbf5f", a: "#f0b23a", r: "#e0453a" };
+function endIcon(w){
+  const W = 74, H = 60, cx = 37;
+  let s = '<svg class="rwIco" viewBox="0 0 ' + W + ' ' + H + '" aria-hidden="true">' +
+    '<rect x="' + (cx - 5) + '" y="10" width="10" height="40" rx="1.5" fill="#7b8496"/>' +
+    '<line x1="' + cx + '" y1="13" x2="' + cx + '" y2="47" stroke="rgba(255,255,255,.6)" stroke-width="0.8" stroke-dasharray="3 3"/>';
+  const arrow = (x1, y1, x2, y2, col) => {
+    const dx = x2 - x1, dy = y2 - y1, d = Math.hypot(dx, dy) || 1, ux = dx/d, uy = dy/d;
+    return '<line x1="' + x1 + '" y1="' + y1 + '" x2="' + (x2 - ux*4) + '" y2="' + (y2 - uy*4) + '" stroke="' + col + '" stroke-width="2.4" stroke-linecap="round"/>' +
+      '<path d="M' + x2 + ' ' + y2 + ' L' + (x2 - ux*7 + uy*4.5) + ' ' + (y2 - uy*7 - ux*4.5) + ' L' + (x2 - ux*7 - uy*4.5) + ' ' + (y2 - uy*7 + ux*4.5) + 'Z" fill="' + col + '"/>';
+  };
+  const txt = (x, y, t, col, a) => '<text x="' + x + '" y="' + y + '" fill="' + col + '" text-anchor="' + (a || "middle") + '">' + t + '</text>';
+  if(w.calm || w.vrb){
+    s += txt(cx, 58, w.calm ? "calm" : "VRB", "rgba(214,226,244,.8)");
+  } else {
+    if(w.head) s += arrow(cx, 0, cx, 9, LC.g) + txt(cx + 9, 8, w.head, LC.g, "start");
+    if(w.tailKt) s += arrow(cx, 60, cx, 51, LC[w.tc]) + txt(cx + 9, 59, w.tailKt, LC[w.tc], "start");
+    if(w.xw){
+      const col = LC[w.xc];
+      s += w.right ? arrow(W - 2, 30, cx + 8, 30, col) + txt(W - 3, 25, w.xw + (w.xg > w.xw ? "G" + w.xg : ""), col, "end")
+                   : arrow(2, 30, cx - 8, 30, col) + txt(3, 25, w.xw + (w.xg > w.xw ? "G" + w.xg : ""), col, "start");
+    }
+  }
+  return s + '</svg>';
 }
 function rwyDiagram(list, m){
   const L = list.filter(r => r.h != null);
@@ -2271,10 +2321,16 @@ function rwyBlock(rows, m){
   let h = rwyDiagram(list, m);
   h += '<div class="rwList">' + list.map(r => {
     const info = [r.le + (r.he ? "/" + r.he : ""), r.len ? r.len.toLocaleString("en-US") + (r.wid ? " × " + r.wid : "") + " ft" : "", SURF[r.surf], r.lit ? "lighted" : ""].filter(Boolean);
-    const rows2 = ends.filter(e => e.r === r).map(e => '<div class="rwEnd' + (e === best ? ' rwBest' : '') + (e.w.tail ? ' rwTail' : '') + '"><b>' + esc(e.name) + '</b><span>' + esc(e.w.txt) + (e === best ? ' · <em>favoured</em>' : '') + '</span></div>').join("");
+    const rows2 = ends.filter(e => e.r === r).map(e => {
+      const worst = [e.w.xc, e.w.tc].includes("r") ? "r" : [e.w.xc, e.w.tc].includes("a") ? "a" : "g";
+      return '<div class="rwEnd rwL' + worst + (e === best ? ' rwBest' : '') + '">' + endIcon(e.w) + '<div><b>' + esc(e.name) + '</b>' + (e === best ? ' <em>favoured</em>' : '') +
+        '<span>' + esc(e.w.txt) + '</span></div></div>';
+    }).join("");
     return '<div class="rwRw"><div class="rwInfo">' + esc(info.join(" · ")) + (r.approx ? ' <small>(heading from the runway number)</small>' : '') + '</div>' + rows2 + '</div>';
   }).join("") + '</div>';
-  h += '<div class="sub auFine">Wind from the latest METAR (true), against true runway headings. Runways: OurAirports. Not for navigation.</div>';
+  h += '<div class="rwLim">My limits: crosswind <button data-l="x" data-d="-1">−</button><b>' + xwLimit() + ' kt</b><button data-l="x" data-d="1">+</button>' +
+    ' · tailwind <button data-l="t" data-d="-1">−</button><b>' + twLimit() + ' kt</b><button data-l="t" data-d="1">+</button></div>';
+  h += '<div class="sub auFine">Green: under 75 % of your limit · amber: close to it · red: at or over it. Crosswind and tailwind rounded up, headwind down. Wind from the latest METAR (true), against true runway headings. Runways: OurAirports. Not for navigation.</div>';
   return h;
 }
 function aptDraw(){
