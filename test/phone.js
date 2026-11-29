@@ -2165,7 +2165,7 @@ function aptOpen(id){
   }
   el.hidden = false; el.scrollTop = 0;
   const own = (AV.list || []).find(x => x.icaoId === id);
-  Object.assign(APT, { id, taf: null, tafErr: "", rwy: null, info: null, wx: own || null, wxFrom: own ? id : null,
+  Object.assign(APT, { id, osm: null, taf: null, tafErr: "", rwy: null, info: null, wx: own || null, wxFrom: own ? id : null,
     a: own ? { id, name: String(own.name || "").replace(/, [A-Z]{2}, [A-Z]{2}$/, ""), lat: +own.lat, lon: +own.lon } : null });
   aptDraw();
   rwyLoad().then(d => { if(APT.id !== id) return; APT.rwy = (d && d[id]) || []; if(aptOpenNow()) aptDraw(); });
@@ -2187,6 +2187,10 @@ function aptOpen(id){
         .catch(() => { if(APT.id === id){ APT.wx = false; } })
         .finally(() => { if(APT.id === id && aptOpenNow()) aptDraw(); });
     }
+    /* taxiways and aprons (OpenStreetMap via the relay, cached there a week) */
+    cachedJSON(RELAY + "/osm?lat=" + (+lat).toFixed(3) + "&lon=" + (+lon).toFixed(3) + "&r=" + (APT.a.size === "L" ? 5000 : 3000), 24*3600e3)
+      .then(j => { if(APT.id === id){ APT.osm = j && j.tw ? j : null; if(aptOpenNow()) aptDraw(); } })
+      .catch(() => {});
     cachedJSON(RELAY + "/taf" + q, 10*60e3)
       .then(j => {
         if(APT.id !== id) return;
@@ -2441,6 +2445,30 @@ function rwyDiagram(list, m, bestName){
   }
   ring += '<text class="rwN" x="' + C + '" y="' + (C - RING + 19) + '">N</text>';
   let g = '', labs = '';
+  /* aprons and taxiways (OpenStreetMap), under the runways, inside the ring */
+  const O = APT.osm || null;
+  if(O){
+    const PP = (la, lo) => P((lo - lon0)*kx, (la - lat0)*ky);
+    let og = '';
+    (O.ap || []).forEach(poly => { og += '<polygon class="rwApron" points="' + poly.map(([la, lo]) => PP(la, lo).map(f).join(",")).join(" ") + '"/>'; });
+    const twW = Math.max(1.4, Math.min(5, 23*k));
+    const best = {};
+    (O.tw || []).forEach(([ref, line]) => {
+      const pts = line.map(([la, lo]) => PP(la, lo));
+      og += '<polyline class="rwTwy" style="stroke-width:' + twW.toFixed(1) + '" points="' + pts.map(q => q.map(f).join(",")).join(" ") + '"/>';
+      if(!ref) return;
+      /* one label per taxiway letter, on its longest stretch */
+      let L = 0; for(let n = 1; n < pts.length; n++) L += Math.hypot(pts[n][0] - pts[n-1][0], pts[n][1] - pts[n-1][1]);
+      if(!best[ref] || L > best[ref].L){ const mid = pts[Math.floor(pts.length/2)], a = pts[Math.max(0, Math.floor(pts.length/2) - 1)];
+        best[ref] = { L, x: pts.length > 2 ? mid[0] : (pts[0][0] + pts[1][0])/2, y: pts.length > 2 ? mid[1] : (pts[0][1] + pts[1][1])/2 }; }
+    });
+    Object.entries(best).forEach(([ref, b]) => {
+      if(b.L < 10 || Math.hypot(b.x - C, b.y - C) > RING - 8) return;
+      og += '<g class="rwTwyL"><rect x="' + f(b.x - (ref.length*3.2 + 3)) + '" y="' + f(b.y - 6) + '" width="' + f(ref.length*6.4 + 6) + '" height="11" rx="2"/>' +
+        '<text x="' + f(b.x) + '" y="' + f(b.y + 2.6) + '">' + esc(ref) + '</text></g>';
+    });
+    g += '<g clip-path="url(#rwClip)">' + og + '</g>';
+  }
   segs.forEach(s => {
     const [X1, Y1] = P(s.x1, s.y1), [X2, Y2] = P(s.x2, s.y2);
     const dx = X2 - X1, dy = Y2 - Y1, d = Math.hypot(dx, dy) || 1, ux = dx/d, uy = dy/d, nx = -uy, ny = ux;
@@ -2474,7 +2502,8 @@ function rwyDiagram(list, m, bestName){
   const sl = sc*0.3048*k;
   const bar = '<g class="rwScale"><line x1="6" y1="' + (S - 8) + '" x2="' + f(6 + sl) + '" y2="' + (S - 8) + '"/><line x1="6" y1="' + (S - 11) + '" x2="6" y2="' + (S - 5) + '"/>' +
     '<line x1="' + f(6 + sl) + '" y1="' + (S - 11) + '" x2="' + f(6 + sl) + '" y2="' + (S - 5) + '"/><text x="6" y="' + (S - 14) + '">' + sc.toLocaleString("en-US") + ' ft</text></g>';
-  return '<svg class="rwSvg" viewBox="0 0 ' + S + ' ' + S + '" role="img" aria-label="Runway diagram">' + ring + g + labs + wa + bar + '</svg>';
+  return '<svg class="rwSvg" viewBox="0 0 ' + S + ' ' + S + '" role="img" aria-label="Runway diagram">' +
+    '<defs><clipPath id="rwClip"><circle cx="' + C + '" cy="' + C + '" r="' + (RING - 1) + '"/></clipPath></defs>' + ring + g + labs + wa + bar + '</svg>';
 }
 function rwyBlock(rows, m){
   if(rows === null) return '<div class="sub">Loading runways…</div>';

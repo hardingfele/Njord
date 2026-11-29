@@ -739,3 +739,9 @@ html.njWeb #aptFull { padding-top: 6px; }
 .aptMapCard { position: relative; }
 .aptMap { height: 280px; border-radius: 10px; overflow: hidden; background: #0b111d; }
 .aptHome { position: absolute; right: 22px; bottom: 22px; z-index: 2; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
+
+/* ---- build 60: taxiways and aprons on the runway diagram ---- */
+.rwApron { fill: rgba(150,170,200,.13); stroke: rgba(150,170,200,.28); stroke-width: .6; stroke-linejoin: round; }
+.rwTwy { fill: none; stroke: #4a5468; stroke-linecap: round; stroke-linejoin: round; }
+.rwTwyL rect { fill: #1d2432; stroke: #e6c24a; stroke-width: .7; }
+.rwSvg .rwTwyL text { fill: #f0cf5a; font-size: 7.5px; font-weight: 700; }
