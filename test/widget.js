@@ -18,8 +18,8 @@ const D = Math.max(1, Math.min(4, +NJ_Q.get("d") || 2));
 const HERE = NJ_Q.get("here") === "1";
 /* app build 30: Android lays its own live clock over the top centre when this is on */
 const CLOCK = NJ_Q.get("clock") !== "0";
-/* app build 58: the bottom row shows the next hours (default) or the next days */
-const DAYS = NJ_Q.get("row") === "days";
+/* the bottom row: the next days (default since app build 59) or the next hours */
+const DAYS = NJ_Q.get("row") !== "hours";
 const T0 = Date.now(), MAX_WAIT = 28000;
 
 /* only the scene: no clock, cards, timeline, banners or rain on the glass */

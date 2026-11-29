@@ -2075,11 +2075,43 @@ function avOpen(){
   if(!el){
     el = document.createElement("div"); el.id = "avFull";
     el.addEventListener("click", e => { const r = e.target.closest(".avRow[data-id]"); if(r) aptOpen(r.dataset.id); });
-    el.innerHTML = '<div class="gfTop"><button class="rdB" id="avBack">‹ Aviation</button><span class="gfTitle avSub"></span></div><div class="avBody"></div>';
+    el.innerHTML = '<div class="gfTop"><button class="rdB" id="avBack">‹ Aviation</button><span class="gfTitle avSub"></span></div>' +
+      '<div class="avFind"><input id="avQ" type="search" placeholder="Find an airport — code, name or city" autocomplete="off" spellcheck="false"><div id="avRes"></div></div>' +
+      '<div class="avBody"></div>';
+    setTimeout(() => {
+      const q = $("avQ");
+      q.addEventListener("focus", () => airpLoad());
+      q.addEventListener("input", () => avSearch(q.value));
+    });
     document.body.appendChild(el);
     $("avBack").onclick = avClose;
   }
   el.hidden = false; avLoad(false); avDraw();
+}
+/* airport search: exact codes first (ICAO, IATA, FAA), then codes that start
+   with it, then names and cities with every word in them; nearest first */
+function avSearch(qs){
+  const box = $("avRes"); const q = String(qs || "").trim().toUpperCase();
+  if(q.length < 2){ box.innerHTML = ""; return; }
+  airpLoad().then(d => {
+    if($("avQ").value.trim().toUpperCase() !== q) return;
+    const words = q.split(/\s+/), res = [];
+    for(const [id, r] of Object.entries(d || {})){
+      const codes = [id, r[7] || "", r[8] || ""];
+      let score = -1;
+      if(codes.includes(q) || id === "K" + q) score = 0;
+      else if(codes.some(c => c && c.startsWith(q))) score = 1;
+      else { const hay = (r[0] + " " + (r[1] || "") + " " + (r[2] || "")).toUpperCase(); if(words.every(w => hay.includes(w))) score = 2; }
+      if(score < 0) continue;
+      res.push({ id, r, score, km: PLACE ? kmBetween(PLACE.lat, PLACE.lng, r[4], r[5]) : 0 });
+    }
+    res.sort((a, b) => a.score - b.score || a.km - b.km);
+    box.innerHTML = res.length ? res.slice(0, 12).map(x => '<div class="avRow avHit" data-hit="' + esc(x.id) + '"><span class="avCat" style="background:#2f3a4f">' + esc(x.r[9] === "L" ? "INTL" : x.r[9] === "W" ? "SEA" : "APT") + '</span>' +
+      '<div class="avMain"><div class="avId"><span class="avNm"><b>' + esc(x.id) + '</b> ' + esc(x.r[0]) + '</span><span class="avDist">' + Math.round(avNM(x.km)).toLocaleString("en-US") + ' NM</span></div>' +
+      '<div class="avLine">' + esc([x.r[1], x.r[3] === "US" ? x.r[2] : ccName(x.r[3])].filter(Boolean).join(", ")) + '</div></div></div>').join("")
+      : '<div class="sub">No airport matches “' + esc(qs.trim()) + '”.</div>';
+    box.querySelectorAll("[data-hit]").forEach(n => n.onclick = () => aptOpen(n.dataset.hit));
+  });
 }
 function avClose(){ const e = $("avFull"); if(e) e.hidden = true; }
 function avDraw(){
@@ -2106,12 +2138,22 @@ function avDraw(){
 const APT = { id: null, taf: null, tafErr: "" };
 const aptOpenNow = () => { const e = $("aptFull"); return !!(e && !e.hidden); };
 function aptClose(){ const e = $("aptFull"); if(e) e.hidden = true; }
+/* ---- airport list and airport info (build 60), loaded once when first needed ---- */
+let AIRP = null;
+const airpLoad = () => AIRP || (AIRP = fetch("airports.json").then(r => r.ok ? r.json() : Promise.reject(r.status)).catch(() => { AIRP = null; return {}; }));
+const AINFO_B = {};
+const ainfoLoad = id => { const b = String(id).slice(0, 2).toUpperCase();
+  return AINFO_B[b] || (AINFO_B[b] = fetch("airport-info/" + b + ".json").then(r => r.ok ? r.json() : r.status === 404 ? { a: {} } : Promise.reject(r.status))
+    .catch(() => { delete AINFO_B[b]; return { a: {} }; })); };
+const airpObj = (id, r) => r ? { id, name: r[0], city: r[1], region: r[2], cc: r[3], lat: r[4], lon: r[5], elev: r[6], iata: r[7], lid: r[8], size: r[9] } : null;
 function aptOpen(id){
-  const m = (AV.list || []).find(x => x.icaoId === id); if(!m) return;
   let el = $("aptFull");
   if(!el){
     el = document.createElement("div"); el.id = "aptFull";
-    el.innerHTML = '<div class="gfTop"><button class="rdB" id="aptBack">‹ Airports</button><span class="gfTitle aptSub"></span></div><div class="aptBody"></div>';
+    el.innerHTML = '<div class="gfTop"><button class="rdB" id="aptBack">‹ Back</button><span class="gfTitle aptSub"></span></div><div class="aptBody"></div>' +
+      '<section class="pc aptMapCard"><h3>Map <span class="tapHint">tap an airport to open it</span></h3><div class="aptMap"></div>' +
+      '<button class="rdB aptHome" id="aptHome" hidden></button></section>' +
+      '<div class="sub auFine">Map: OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors. From aviationweather.gov (NOAA), FAA airport data and OurAirports. For planning only — not for navigation.</div>';
     document.body.appendChild(el);
     $("aptBack").onclick = aptClose;
     el.addEventListener("click", e => {
@@ -2122,19 +2164,41 @@ function aptOpen(id){
     });
   }
   el.hidden = false; el.scrollTop = 0;
-  APT.id = id; APT.taf = null; APT.tafErr = ""; APT.rwy = null;
+  const own = (AV.list || []).find(x => x.icaoId === id);
+  Object.assign(APT, { id, taf: null, tafErr: "", rwy: null, info: null, wx: own || null, wxFrom: own ? id : null,
+    a: own ? { id, name: String(own.name || "").replace(/, [A-Z]{2}, [A-Z]{2}$/, ""), lat: +own.lat, lon: +own.lon } : null });
   aptDraw();
   rwyLoad().then(d => { if(APT.id !== id) return; APT.rwy = (d && d[id]) || []; if(aptOpenNow()) aptDraw(); });
-  cachedJSON(RELAY + "/taf?lat=" + (+m.lat).toFixed(2) + "&lon=" + (+m.lon).toFixed(2), 10*60e3)
-    .then(j => {
-      if(APT.id !== id) return;
-      const list = (Array.isArray(j) ? j : []).filter(t => t && t.icaoId && Array.isArray(t.fcsts) && t.fcsts.length);
-      const own = list.find(t => t.icaoId === id);
-      const near = list.map(t => Object.assign({}, t, { km: kmBetween(m.lat, m.lon, t.lat, t.lon) })).sort((a, b) => a.km - b.km)[0];
-      APT.taf = own ? Object.assign({ km: 0 }, own) : near && near.km < 120 ? near : false;
-    })
-    .catch(() => { if(APT.id === id){ APT.taf = false; APT.tafErr = "The forecast couldn’t be loaded right now."; } })
-    .finally(() => { if(APT.id === id && aptOpenNow()) aptDraw(); });
+  ainfoLoad(id).then(d => { if(APT.id !== id) return; APT.info = (d && d.a && d.a[id]) || false; APT.cycle = d && d.cycle; if(aptOpenNow()) aptDraw(); });
+  airpLoad().then(d => {
+    if(APT.id !== id) return;
+    const a = airpObj(id, d && d[id]);
+    if(a) APT.a = a;
+    if(!APT.a){ APT.wx = false; aptDraw(); return; }
+    const lat = APT.a.lat, lon = APT.a.lon, q = "?lat=" + (+lat).toFixed(2) + "&lon=" + (+lon).toFixed(2);
+    /* its own METAR, or the nearest one within 50 km */
+    if(!APT.wx){
+      cachedJSON(RELAY + "/metar?ids=" + encodeURIComponent(id), 3*60e3)
+        .then(j => { const m = (Array.isArray(j) ? j : []).find(x => x.icaoId === id); if(m) return Object.assign({}, m, { from: id });
+          return cachedJSON(RELAY + "/metar" + q, 3*60e3).then(k => {
+            const n = (Array.isArray(k) ? k : []).filter(x => x && isFinite(x.lat)).map(x => Object.assign({}, x, { d: kmBetween(lat, lon, x.lat, x.lon) })).sort((a, b) => a.d - b.d)[0];
+            return n && n.d <= 50 ? Object.assign(n, { from: n.icaoId }) : false; }); })
+        .then(m => { if(APT.id !== id) return; APT.wx = m; APT.wxFrom = m ? m.from : null; })
+        .catch(() => { if(APT.id === id){ APT.wx = false; } })
+        .finally(() => { if(APT.id === id && aptOpenNow()) aptDraw(); });
+    }
+    cachedJSON(RELAY + "/taf" + q, 10*60e3)
+      .then(j => {
+        if(APT.id !== id) return;
+        const list = (Array.isArray(j) ? j : []).filter(t => t && t.icaoId && Array.isArray(t.fcsts) && t.fcsts.length);
+        const o = list.find(t => t.icaoId === id);
+        const near = list.map(t => Object.assign({}, t, { km: kmBetween(lat, lon, t.lat, t.lon) })).sort((a, b) => a.km - b.km)[0];
+        APT.taf = o ? Object.assign({ km: 0 }, o) : near && near.km < 120 ? near : false;
+      })
+      .catch(() => { if(APT.id === id){ APT.taf = false; APT.tafErr = "The forecast couldn’t be loaded right now."; } })
+      .finally(() => { if(APT.id === id && aptOpenNow()) aptDraw(); });
+    aptMapShow();
+  });
 }
 /* METAR / TAF weather codes in words: "-SHRA BR" -> "light rain showers, mist" */
 const WX_DESC = { MI: "shallow", BC: "patches of", PR: "partial", DR: "low drifting", BL: "blowing", FZ: "freezing", TS: "thunderstorm with", SH: "showers of" };
@@ -2301,6 +2365,7 @@ const lvl = (v, L) => v >= L ? "r" : v >= 0.75*L ? "a" : "g";
    (0.15 kt slack so a wind straight down the runway doesn't round up to 1 kt) */
 const up = v => Math.max(0, Math.ceil(v - 0.15)), down = v => Math.max(0, Math.floor(v));
 function windFor(end, m){
+  if(m.noWx) return { txt: "no wind report", score: 0, none: true };
   const spd = +m.wspd || 0, g = +m.wgst || 0;
   if(!spd) return { txt: "Calm", score: 0, calm: true };
   if(m.wdir === "VRB" || m.wdir == null){
@@ -2335,7 +2400,8 @@ function endIcon(w){
       '<path d="M' + x2 + ' ' + y2 + ' L' + (x2 - ux*7 + uy*4.5) + ' ' + (y2 - uy*7 - ux*4.5) + ' L' + (x2 - ux*7 - uy*4.5) + ' ' + (y2 - uy*7 + ux*4.5) + 'Z" fill="' + col + '"/>';
   };
   const txt = (x, y, t, col, a) => '<text x="' + x + '" y="' + y + '" fill="' + col + '" text-anchor="' + (a || "middle") + '">' + t + '</text>';
-  if(w.calm || w.vrb){
+  if(w.none){
+  } else if(w.calm || w.vrb){
     s += txt(cx, 58, w.calm ? "calm" : "VRB", "rgba(214,226,244,.8)");
   } else {
     if(w.head) s += arrow(cx, 0, cx, 9, LC.g) + txt(cx + 9, 8, w.head, LC.g, "start");
@@ -2440,31 +2506,192 @@ function rwyBlock(rows, m){
 }
 function aptDraw(){
   const el = $("aptFull"); if(!el) return;
-  const m = (AV.list || []).find(x => x.icaoId === APT.id); if(!m){ aptClose(); return; }
-  el.querySelector(".aptSub").textContent = Math.round(avNM(m.km)) + " NM from " + placeName(PLACE);
-  const cat = m.fltCat || "", F = CONFIG.units === "imperial";
+  const A = APT.a, W = APT.wx, id = APT.id;
+  if(!A && W !== false){ el.querySelector(".aptBody").innerHTML = '<section class="pc"><div class="sub">Loading ' + esc(id) + '…</div></section>'; return; }
+  if(!A){ el.querySelector(".aptBody").innerHTML = '<section class="pc"><div class="sub">' + esc(id) + ' isn’t in Njord’s airport list.</div></section>'; return; }
+  const km = PLACE ? kmBetween(PLACE.lat, PLACE.lng, A.lat, A.lon) : 0;
+  el.querySelector(".aptSub").textContent = Math.round(avNM(km)) + " NM from " + placeName(PLACE);
+  const mine = W && W.icaoId === id, cat = mine ? W.fltCat || "" : "";
+  const F = CONFIG.units === "imperial";
   const cF = c => Math.round(c*9/5 + 32);
   const tmp = c => c == null ? "" : F ? cF(c) + "°F (" + Math.round(c) + "°C)" : Math.round(c) + "°C";
-  const rows = [
-    ["Wind", avWind(m) + (m.wdir != null && m.wdir !== "VRB" && +m.wspd ? " — from the " + compassOf(+m.wdir) : "")],
-    ["Visibility", visTxt(m.visib)],
-    ["Weather", wxWords(m.wxString)],
-    ["Sky", cloudsTxt(m.clouds, m.vertVis != null ? +m.vertVis*100 : null) || (m.cover === "CLR" || m.cover === "SKC" ? "Clear below 12,000 ft" : m.cover === "CAVOK" ? "Ceiling and visibility OK" : "")],
-    ["Temperature", tmp(m.temp)],
-    ["Dew point", tmp(m.dewp) + (m.temp != null && m.dewp != null ? " · spread " + Math.round(F ? (m.temp - m.dewp)*9/5 : m.temp - m.dewp) + "°" : "")],
-    ["Altimeter", m.altim ? (m.altim*0.0295300).toFixed(2) + " inHg · " + Math.round(m.altim) + " hPa" : ""],
-    ["Elevation", m.elev != null ? Math.round(m.elev*3.28084).toLocaleString("en-US") + " ft" : ""]
-  ].filter(r => r[1]);
+  const where = [A.city, A.cc === "US" || A.cc === "CA" || A.cc === "AU" ? A.region : ccName(A.cc)].filter(Boolean).join(", ");
   let h = '<section class="pc aptHead"><span class="avCat aptCat" style="background:' + (AV_CAT[cat] || "#7d8aa3") + '">' + esc(cat || "—") + '</span>' +
-    '<div><div class="aptId">' + esc(m.icaoId) + '</div><div class="aptName">' + esc(String(m.name || "").replace(/, [A-Z]{2}, [A-Z]{2}$/, "")) + '</div></div></section>';
-  h += '<section class="pc"><h3>Now <span class="tapHint">' + esc(avAge(m)) + '</span></h3><div class="aptKV">' +
-    rows.map(r => '<div><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join("") + '</div>' +
-    '<div class="aptRaw">' + esc(m.rawOb || "") + '</div></section>';
-  const wHint = avWind(m) + (+m.wspd && m.wdir != null && m.wdir !== "VRB" ? " · from the " + compassOf(+m.wdir) : "");
-  h += '<section class="pc"><h3>Runways <span class="tapHint rwHint">' + esc(wHint) + '</span></h3>' + rwyBlock(APT.rwy, m) + '</section>';
-  h += '<section class="pc"><h3>Forecast (TAF)</h3>' + tafBlock(APT.taf, m) + '</section>';
-  h += '<div class="sub auFine">From aviationweather.gov (NOAA). For planning only — not for navigation.</div>';
+    '<div><div class="aptId">' + esc(id) + (A.iata && A.iata !== id.slice(1) ? ' <small>' + esc(A.iata) + '</small>' : '') + '</div><div class="aptName">' + esc(A.name || "") + '</div>' +
+    (where ? '<div class="aptWhere">' + esc(where) + '</div>' : '') + '</div></section>';
+  /* Now: its own METAR, or the nearest one (said so) */
+  if(W === null) h += '<section class="pc"><h3>Now</h3><div class="sub">Loading the weather…</div></section>';
+  else if(W === false) h += '<section class="pc"><h3>Now</h3><div class="sub">No weather report from ' + esc(id) + ' or within 50 km of it.</div></section>';
+  else {
+    const rows = [
+      ["Wind", avWind(W) + (W.wdir != null && W.wdir !== "VRB" && +W.wspd ? " — from the " + compassOf(+W.wdir) : "")],
+      ["Visibility", visTxt(W.visib)],
+      ["Weather", wxWords(W.wxString)],
+      ["Sky", cloudsTxt(W.clouds, W.vertVis != null ? +W.vertVis*100 : null) || (W.cover === "CLR" || W.cover === "SKC" ? "Clear below 12,000 ft" : W.cover === "CAVOK" ? "Ceiling and visibility OK" : "")],
+      ["Temperature", tmp(W.temp)],
+      ["Dew point", tmp(W.dewp) + (W.temp != null && W.dewp != null ? " · spread " + Math.round(F ? (W.temp - W.dewp)*9/5 : W.temp - W.dewp) + "°" : "")],
+      ["Altimeter", W.altim ? (W.altim*0.0295300).toFixed(2) + " inHg · " + Math.round(W.altim) + " hPa" : ""]
+    ].filter(r => r[1]);
+    h += '<section class="pc"><h3>Now <span class="tapHint">' + esc(avAge(W)) + '</span></h3>' +
+      (mine ? '' : '<div class="aptNote">' + esc(id) + ' has no weather report. Nearest: <b>' + esc(W.icaoId) + '</b> ' +
+        esc(String(W.name || "").replace(/, [A-Z]{2}, [A-Z]{2}$/, "")) + ', ' + Math.round(avNM(W.d || 0)) + ' NM away.</div>') +
+      '<div class="aptKV">' + rows.map(r => '<div><span>' + r[0] + '</span><b>' + esc(r[1]) + '</b></div>').join("") + '</div>' +
+      '<div class="aptRaw">' + esc(W.rawOb || "") + '</div></section>';
+  }
+  h += '<section class="pc"><h3>Airport</h3>' + infoBlock(APT.info, A) + '</section>';
+  const M = Object.assign({}, W || { noWx: true }, { lat: A.lat, lon: A.lon });
+  const wHint = W ? avWind(W) + (+W.wspd && W.wdir != null && W.wdir !== "VRB" ? " · from the " + compassOf(+W.wdir) : "") + (mine ? "" : " (" + W.icaoId + ")") : "";
+  h += '<section class="pc"><h3>Runways <span class="tapHint rwHint">' + esc(wHint) + '</span></h3>' + rwyBlock(APT.rwy, M) + '</section>';
+  h += '<section class="pc"><h3>Forecast (TAF)</h3>' + tafBlock(APT.taf, { icaoId: id }) + '</section>';
   el.querySelector(".aptBody").innerHTML = h;
+  aptMapShow();
+}
+/* country name from its code ("NO" -> "Norway") */
+function ccName(cc){ try { return new Intl.DisplayNames(["en"], { type: "region" }).of(cc); } catch(e){ return cc || ""; } }
+
+/* ---- Airport info card (build 60): FAA NASR in the US, OurAirports elsewhere ---- */
+const FRQ_NAME = { CTAF: "CTAF", UNICOM: "UNICOM", ATIS: "ATIS", AWOS: "Weather", CD: "Clearance", GND: "Ground", TWR: "Tower", APP: "Approach",
+  DEP: "Departure", "APP/DEP": "Approach / departure", CLASS: "Class B/C", CTR: "Center", FSS: "Flight service", AFIS: "AFIS", "A/G": "Air / ground", OTHER: "Other" };
+const FUEL = { "100LL": "100LL", "100": "100", A: "Jet A", "A+": "Jet A+", "A++": "Jet A++", A1: "Jet A-1", "A1+": "Jet A-1+", B: "Jet B", MOGAS: "Mogas", UL91: "UL91", UL94: "UL94", "UL100": "UL100" };
+const SVC = { AFRT: "air freight", AGRI: "crop dusting", AMB: "air ambulance", AVNCS: "avionics", BCHGR: "beaching gear", CARGO: "cargo handling",
+  CHTR: "charter", GLD: "glider service", INSTR: "flight instruction", PAJA: "parachute jumping", RNTL: "aircraft rental", SALES: "aircraft sales",
+  SURV: "aerial survey", TOW: "glider towing" };
+/* FAA Chart Supplement shorthand into plain words (the common ones) */
+const ABBR = { ACTVT: "activate", INCR: "increase", INTST: "intensity", AVBL: "available", SVC: "service", H24: "24 hours", CTC: "contact", AFT: "after",
+  HRS: "hours", TSNT: "transient", HNGR: "hangar", ARPT: "airport", RWY: "runway", RWYS: "runways", TWY: "taxiway", TWYS: "taxiways", UNUSBL: "unusable",
+  BYD: "beyond", ABNDD: "abandoned", VCNTY: "vicinity", OPS: "operations", BTN: "between", DRG: "during", CLSD: "closed", PPR: "prior permission required",
+  ACFT: "aircraft", ARR: "arrival", DEP: "departure", FREQ: "frequency", INFO: "information", MAINT: "maintenance", PRVDD: "provided", ATNDD: "attended",
+  UNATNDD: "unattended", SS: "sunset", SR: "sunrise", OCNL: "occasional", CONT: "continuous", EXC: "except", LCTD: "located", ADJ: "adjacent",
+  APCH: "approach", BLDG: "building", FLD: "field", NMRS: "numerous", ON: "on", WI: "within", TFC: "traffic", PAT: "pattern", ALT: "altitude",
+  ACT: "active", AMDT: "amendment", BCN: "beacon", CD: "clearance", CLNC: "clearance", CTLZ: "control zone", DIST: "distance", E: "east", W: "west",
+  N: "north", S: "south", NE: "northeast", NW: "northwest", SE: "southeast", SW: "southwest", FT: "ft", MSL: "MSL", AGL: "AGL", LGTD: "lighted",
+  UNLGTD: "unlighted", OBSTN: "obstruction", OBSTNS: "obstructions", PLWD: "plowed", SNW: "snow", RMVL: "removal", ESTAB: "established",
+  NSTD: "nonstandard", PRMT: "permit", PERM: "permanent", PSBL: "possible", RQR: "require", RQRD: "required", RSTD: "restricted", TMPRY: "temporary",
+  UFN: "until further notice", VIS: "visibility", WKEND: "weekend", WKDAYS: "weekdays", FBO: "FBO", UNA: "unable", FSS: "FSS", ARTCC: "Center",
+  PRESET: "preset", LOW: "low", MED: "medium", HI: "high", CREDIT: "credit", CARD: "card", SELF: "self", VIA: "via", OR: "or", AND: "and", IF: "if",
+  TO: "to", FOR: "for", AT: "at", BY: "by", IN: "in", OF: "of", THE: "the", ALL: "all", WHEN: "when", NOT: "not", WINTER: "winter", MONTHS: "months",
+  CALL: "call", PAVEMENT: "pavement", BOTH: "both", ENDS: "ends", YELLOW: "yellow", CONES: "cones", WITH: "with", PSGR: "passenger", ACCESS: "access",
+  RY: "runway", RYS: "runways", INVOF: "in the vicinity of", MNT: "monitor", OPR: "operate", CONSLY: "continuously", OPNS: "operations", MONTRD: "monitored",
+  BTWN: "between", SFC: "surface", CONDS: "conditions", TRNG: "training", FLTS: "flights", FLT: "flight", AVAIL: "available", PROHIBITED: "prohibited",
+  ULTRALIGHTS: "ultralights", BIRDS: "birds", DEER: "deer", WILDLIFE: "wildlife", VERIFY: "verify", PRIOR: "prior", TRMT: "terminate", PAX: "passengers",
+  MAXIMUM: "maximum", WEIGHT: "weight", BEARING: "bearing", CAPACITY: "capacity", ANY: "any", IS: "is", ARE: "are", CLOSELY: "closely", ALIGNED: "aligned",
+  CORRECT: "correct", COMPASS: "compass", HEADING: "heading", MORE: "more", THAN: "than", SEATS: "seats", SERVE: "serve", ON: "on", OFF: "off",
+  FEE: "fee", AFTER: "after", ATCT: "tower", CLSD: "closed", GA: "GA", MUST: "must", BE: "be", USE: "use", USED: "used", ONLY: "only" };
+function plain(t){
+  const out = String(t || "").replace(/\s+/g, " ").trim().split(" ").map(w => {
+    const m = w.match(/^([A-Z0-9]+)([.,;:]*)$/); if(!m) return w;
+    const k = m[1];
+    if(ABBR[k] != null) return ABBR[k] + m[2];
+    return w;     // keep codes like MALSR, PAPI, HIRL, 122.8, numbers
+  }).join(" ");
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+function attTxt(a){
+  return (a || []).map(x => {
+    if(/UNATNDD/.test(x)) return "unattended";
+    const [mo, day, hr] = x.split(" ");
+    if(mo === "ALL" && day === "ALL" && hr === "ALL") return "attended 24 hours";
+    return "attended " + [hr && hr !== "ALL" ? hr : "", day && day !== "ALL" ? day.toLowerCase() : "daily", mo && mo !== "ALL" ? "(" + mo.toLowerCase() + ")" : ""].filter(Boolean).join(" ");
+  }).join("; ");
+}
+function infoBlock(I, A){
+  if(I === null) return '<div class="sub">Loading airport information…</div>';
+  const kv = [];
+  const elevFt = I && I.elev != null ? I.elev : A.elev;
+  const top = [elevFt != null ? "Elevation " + Number(elevFt).toLocaleString("en-US") + " ft" : "",
+    I && I.twr ? (/^ATCT/.test(I.twr) ? "towered" : "non-towered") : "",
+    I && I.mv ? "variation " + I.mv.replace(/^(\d+)([EW])$/, "$1° $2") : "", I && I.att ? attTxt(I.att) : "", I && I.fee ? "landing fee" : ""].filter(Boolean);
+  let h = top.length ? '<div class="aiTop">' + esc(top.join(" · ")) + '</div>' : '';
+  /* frequencies: CTAF and UNICOM on the same channel become one row */
+  const fq = (I && I.frq || []).slice();
+  const ct = fq.find(f => f[0] === "CTAF"), un = fq.find(f => f[0] === "UNICOM");
+  const rows = fq.filter(f => !(un && ct && f === un && un[1] === ct[1])).map(f => {
+    const name = f === ct && un && un[1] === ct[1] ? "CTAF / UNICOM" : FRQ_NAME[f[0]] || f[0];
+    const note = f[0] === "AWOS" ? f[2] : f[2] && f[2] !== f[0] ? f[2] : "";
+    return '<div class="aiF"><span>' + esc(name) + (note ? ' <small>' + esc(note) + '</small>' : '') + '</span><b>' + esc(f[1]) + '</b></div>';
+  });
+  h += rows.length ? '<div class="aiSub">Frequencies</div><div class="aiFreq">' + rows.join("") + '</div>' : '<div class="sub">No frequencies on file.</div>';
+  if(I && I.src === "FAA"){
+    /* pilot-controlled lighting: the lights are clicked on with the CTAF (or the frequency the remark names) */
+    if(I.lgt){
+      const fm = String(I.lgt).match(/\b1\d\d\.\d{1,3}\b/), pcl = /ACTVT|CTAF/.test(I.lgt);
+      const f = fm ? fm[0] : ct ? ct[1] : "";
+      h += '<div class="aiSub">Lights</div>' + (pcl && f ? '<div class="aiPcl">Pilot-controlled lighting on <b>' + esc(f) + '</b> — key the mic 7 times in 5 seconds for high, 5 for medium, 3 for low.</div>' : '') +
+        '<div class="aiTxt">' + esc(plain(I.lgt)) + '</div>';
+    }
+    if(I.bcn) kv.push(["Beacon", I.bcn === "SS-SR" ? "sunset to sunrise" : plain(I.bcn)]);
+    if(I.fuel) kv.push(["Fuel", I.fuel.split(",").map(x => FUEL[x] || x).join(", ")]);
+    Object.entries(I.fuelR || {}).forEach(([k, v]) => kv.push(["  " + (FUEL[k] || k), plain(v)]));
+    const rep = [I.af ? "airframe " + I.af.toLowerCase() : "", I.pp ? "engine " + I.pp.toLowerCase() : ""].filter(Boolean);
+    if(rep.length) kv.push(["Repairs", rep.join(", ")]);
+    if(I.oxy) kv.push(["Oxygen", I.oxy.toLowerCase().replace("/", " / ")]);
+    const st = [I.hgr ? "hangar" : "", I.tie ? "tie-downs" : ""].filter(Boolean);
+    if(st.length) kv.push(["Transient storage", st.join(", ")]);
+    if(I.svc) kv.push(["Services", I.svc.split(",").map(x => SVC[x] || x.toLowerCase()).join(", ")]);
+    const tpaMsl = I.tpa != null && elevFt != null ? Math.round((+elevFt + I.tpa)/10)*10 : null;
+    kv.push(["Traffic pattern", (tpaMsl ? tpaMsl.toLocaleString("en-US") + " ft MSL (" + I.tpa.toLocaleString("en-US") + " AGL), " : "") +
+      (I.rp && I.rp.length ? "right traffic runway " + I.rp.join(", ") + "; left on the others" : "left traffic on all runways")]);
+    if(I.seg) kv.push(["Segmented circle", "yes"]);
+  }
+  if(kv.length) h += '<div class="aiSub">Services</div><div class="aptKV aiKV">' + kv.map(r => '<div><span>' + esc(r[0].trim()) + '</span><b>' + esc(r[1]) + '</b></div>').join("") + '</div>';
+  const rm = I ? (I.rmk || []).concat(I.rmk2 || []) : [];
+  if(rm.length) h += '<details class="aiRmk"><summary>Remarks (' + rm.length + ')</summary>' + rm.map(r => '<div class="aiTxt">' + esc(plain(r)) + '</div>').join("") + '</details>';
+  if(!I) h += '<div class="sub">No details on file for this airport — frequencies, fuel and services come from the FAA for US public-use airports.</div>';
+  h += '<div class="sub auFine">' + (I && I.src === "FAA" ? "FAA airport data" + (APT.cycle && APT.cycle !== "local" ? ", cycle effective " + APT.cycle : "") + ". Check the Chart Supplement and NOTAMs before flying." :
+    "Frequencies from OurAirports. Check the AIP and NOTAMs before flying.") + ' Restaurants, courtesy cars and the like aren’t in this data.</div>';
+  return h;
+}
+
+/* ---- Airport map card (build 60): this airport, others as you move around, tap to open ---- */
+const AMAP = { map: null, ready: false, sel: null };
+function aptMapShow(){
+  const A = APT.a, card = document.querySelector("#aptFull .aptMapCard"); if(!card || !A) return;
+  const home = $("aptHome"); home.hidden = false; home.textContent = "⌖ " + APT.id;
+  home.onclick = () => AMAP.map && AMAP.map.flyTo({ center: [A.lon, A.lat], zoom: 12 });
+  if(AMAP.sel === APT.id && AMAP.map) return;
+  AMAP.sel = APT.id;
+  rdLib().then(ok => {
+    if(!ok){ card.querySelector(".aptMap").innerHTML = '<div class="sub">The map couldn’t be loaded.</div>'; return; }
+    if(!AMAP.map){
+      AMAP.map = new maplibregl.Map({ container: card.querySelector(".aptMap"), style: rdStyleUrl(rdStyle()), center: [A.lon, A.lat], zoom: 12,
+        attributionControl: false, dragRotate: false, pitchWithRotate: false, fadeDuration: 0 });
+      AMAP.map.touchZoomRotate.disableRotation();
+      AMAP.map.on("load", () => {
+        AMAP.map.addSource("apts", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+        AMAP.map.addLayer({ id: "apt-dot", type: "circle", source: "apts", paint: {
+          "circle-radius": ["case", ["get", "sel"], 7, ["==", ["get", "s"], "L"], 6, ["==", ["get", "s"], "M"], 5, 4],
+          "circle-color": ["case", ["get", "sel"], "#3fbf5f", "#2f7fd6"], "circle-stroke-color": "#fff", "circle-stroke-width": 1.5 } });
+        AMAP.map.addLayer({ id: "apt-lab", type: "symbol", source: "apts", layout: {
+          "text-field": ["get", "id"], "text-font": ["Noto Sans Bold"], "text-size": 12, "text-offset": [0, 1.1], "text-anchor": "top", "text-allow-overlap": false },
+          paint: { "text-color": "#123", "text-halo-color": "#fff", "text-halo-width": 1.6 } });
+        AMAP.map.on("click", "apt-dot", e => { const f = e.features && e.features[0]; if(f && f.properties.id !== APT.id) aptOpen(f.properties.id); });
+        AMAP.map.on("mouseenter", "apt-dot", () => AMAP.map.getCanvas().style.cursor = "pointer");
+        AMAP.map.on("mouseleave", "apt-dot", () => AMAP.map.getCanvas().style.cursor = "");
+        AMAP.ready = true; aptMapDots();
+      });
+      AMAP.map.on("moveend", aptMapDots);
+    } else {
+      AMAP.map.jumpTo({ center: [A.lon, A.lat], zoom: 12 });
+      aptMapDots();
+    }
+    setTimeout(() => AMAP.map && AMAP.map.resize(), 50);
+  });
+}
+/* the airports in view; when zoomed out, only the bigger ones so the map stays readable */
+function aptMapDots(){
+  if(!AMAP.map || !AMAP.ready) return;
+  airpLoad().then(d => {
+    const b = AMAP.map.getBounds(), z = AMAP.map.getZoom(), feats = [];
+    const sizes = z >= 8 ? "LMSW" : z >= 6.5 ? "LM" : "L";
+    for(const [id, r] of Object.entries(d || {})){
+      const lat = r[4], lon = r[5];
+      if(lat < b.getSouth() || lat > b.getNorth() || lon < b.getWest() || lon > b.getEast()) continue;
+      if(id !== APT.id && !sizes.includes(r[9])) continue;
+      feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [lon, lat] }, properties: { id, s: r[9], sel: id === APT.id } });
+      if(feats.length > 600) break;
+    }
+    const src = AMAP.map.getSource("apts"); if(src) src.setData({ type: "FeatureCollection", features: feats });
+  });
 }
 /* aurora: a green note at the top of the cards when it is active or expected
    tonight - the same note the desktop shows under the moon */

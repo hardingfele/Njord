@@ -712,3 +712,30 @@ html.njWeb #aptFull { padding-top: 6px; }
 .prUrg { font-style: normal; font-size: 10.5px; font-weight: 700; color: #fff; background: #e0453a; border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
 .prRawT { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-size: 10.5px; word-break: break-word; }
 .avHz { font-size: 13px; color: #f4c56a; margin: 0 0 6px; }
+
+/* ---- build 60: airport search, info card, map ---- */
+.avFind { margin: 0 0 12px; }
+.avFind input { width: 100%; box-sizing: border-box; padding: 11px 14px; border-radius: 12px; border: 1px solid rgba(160,190,235,.25); background: rgba(255,255,255,.06);
+  color: #fff; font: 15px Figtree, system-ui, sans-serif; outline: none; }
+.avFind input:focus { border-color: rgba(127,211,255,.6); }
+#avRes { margin-top: 6px; }
+#avRes:not(:empty) { background: rgba(14,22,36,.92); border-radius: 12px; padding: 2px 12px; border: 1px solid rgba(160,190,235,.12); }
+.avHit { cursor: pointer; }
+.aptId small { font-size: 13px; font-weight: 600; color: rgba(180,198,226,.7); margin-left: 6px; letter-spacing: .02em; }
+.aptWhere { font-size: 12.5px; color: rgba(180,198,226,.7); }
+.aiTop { font-size: 13px; color: rgba(214,226,244,.85); margin-bottom: 8px; }
+.aiSub { font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: rgba(180,198,226,.6); margin: 10px 0 4px; }
+.aiFreq .aiF { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(160,190,235,.08); font-size: 13.5px; }
+.aiFreq .aiF:first-child { border-top: 0; }
+.aiF span { color: rgba(214,226,244,.9); }
+.aiF small { color: rgba(180,198,226,.6); font-size: 11.5px; }
+.aiF b { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-weight: 600; color: #fff; letter-spacing: .02em; }
+.aiPcl { font-size: 13px; color: #fff; background: rgba(240,178,58,.13); border-radius: 8px; padding: 7px 10px; margin-bottom: 5px; }
+.aiPcl b { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; }
+.aiTxt { font-size: 13px; color: rgba(214,226,244,.85); padding: 3px 0; }
+.aiKV b { max-width: 62%; }
+.aiRmk { margin-top: 8px; }
+.aiRmk summary { font-size: 13px; color: rgba(127,211,255,.9); cursor: pointer; padding: 4px 0; }
+.aptMapCard { position: relative; }
+.aptMap { height: 280px; border-radius: 10px; overflow: hidden; background: #0b111d; }
+.aptHome { position: absolute; right: 22px; bottom: 22px; z-index: 2; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
