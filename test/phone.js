@@ -2343,7 +2343,8 @@ function bearing(la1, lo1, la2, lo2){
 /* each runway with its two ends' true headings; approx when only the number is known */
 function rwyList(rows){
   return (rows || []).map(r => {
-    const [le, he, len, wid, surf, lit, a1, o1, a2, o2, hdg, d1, d2] = r;
+    const [le, he, len, wid, surf0, lit, a1, o1, a2, o2, hdg, d1, d2] = r;
+    const surf = surf0 === "?" && /W$/.test(le) ? "W" : surf0;     // seaplane lanes (11W/29W)
     const ends = a1 != null && a2 != null && o1 != null && o2 != null;
     let h = hdg != null ? hdg : ends ? bearing(a1, o1, a2, o2) : null, approx = false;
     if(h == null){ const n = parseInt(le, 10); if(n >= 1 && n <= 36){ h = n*10; approx = true; } }
@@ -2577,12 +2578,18 @@ const ABBR = { ACTVT: "activate", INCR: "increase", INTST: "intensity", AVBL: "a
   MAXIMUM: "maximum", WEIGHT: "weight", BEARING: "bearing", CAPACITY: "capacity", ANY: "any", IS: "is", ARE: "are", CLOSELY: "closely", ALIGNED: "aligned",
   CORRECT: "correct", COMPASS: "compass", HEADING: "heading", MORE: "more", THAN: "than", SEATS: "seats", SERVE: "serve", ON: "on", OFF: "off",
   FEE: "fee", AFTER: "after", ATCT: "tower", CLSD: "closed", GA: "GA", MUST: "must", BE: "be", USE: "use", USED: "used", ONLY: "only" };
+const KEEP = new Set("CTAF UNICOM ATIS AWOS ASOS MALSR MALSF MALS SSALR SSALS ALSF ODALS RAIL REIL PAPI VASI PLASI HIRL MIRL LIRL TDZL RCLS ILS LOC GPS RNAV VOR VORTAC NDB DME FAA FBO NOTAM NOTAMS PPR IFR VFR AGL MSL LAHSO UTC ARFF FSS ATC AFSS CTC2 MN".split(" "));
 function plain(t){
-  const out = String(t || "").replace(/\s+/g, " ").trim().split(" ").map(w => {
+  const toks = String(t || "").replace(/\s+/g, " ").trim().split(" ");
+  const out = toks.map((w, i) => {
+    /* a place name before ARTCC / APCH / TWR / RADIO keeps a capital ("Minneapolis Center") */
+    if(/^(ARTCC|APCH|TWR|RADIO|CNTR|CENTER|APP|DEP)\b/.test(toks[i + 1] || "") && /^[A-Z]{3,}$/.test(w) && !ABBR[w] && !KEEP.has(w)) return w.charAt(0) + w.slice(1).toLowerCase();
     const m = w.match(/^([A-Z0-9]+)([.,;:]*)$/); if(!m) return w;
     const k = m[1];
     if(ABBR[k] != null) return ABBR[k] + m[2];
-    return w;     // keep codes like MALSR, PAPI, HIRL, 122.8, numbers
+    /* lighting and radio codes stay as they are; other plain words lose their capitals */
+    if(KEEP.has(k) || /\d/.test(k) || k.length <= 2) return w;
+    return k.toLowerCase() + m[2];
   }).join(" ");
   return out.charAt(0).toUpperCase() + out.slice(1);
 }
