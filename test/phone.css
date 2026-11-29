@@ -745,3 +745,9 @@ html.njWeb #aptFull { padding-top: 6px; }
 .rwTwy { fill: none; stroke: #4a5468; stroke-linecap: round; stroke-linejoin: round; }
 .rwTwyL rect { fill: #1d2432; stroke: #e6c24a; stroke-width: .7; }
 .rwSvg .rwTwyL text { fill: #f0cf5a; font-size: 7.5px; font-weight: 700; }
+
+/* build 60: hazard titles and search results wrap instead of being cut off */
+.hzRow .avId, .avHit .avId { align-items: flex-start; white-space: normal; }
+.hzRow .avNm, .avHit .avNm { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.3; }
+.hzRow .avDist, .avHit .avDist { padding-top: 1px; white-space: nowrap; }
+.hzRow .avNm b { font-size: 14.5px; }
