@@ -1,0 +1,82 @@
+name: Wind map data (HRRR)
+
+# Build 64: the Njord Weather wind map's data. Every hour this takes the newest
+# complete NOAA HRRR run's 10 m winds (range requests - a few MB, not the
+# ~150 MB files), makes one small PNG per forecast hour plus manifest.json
+# (tools/wind/hrrr_wind.py), and puts them on the fixed release "wind-latest".
+# The app reads them through Njord's Cloudflare relay (/wind/...), which
+# caches them, so GitHub sees a handful of downloads an hour.
+# Free: this repo is public, and public repos get Actions minutes for free.
+# The release is never left empty: new files go up first, then the
+# manifest, and only then are runs older than the one before removed.
+
+on:
+  schedule:
+    - cron: "25 * * * *"      # HRRR's f18 is usually complete ~1.5-2 h after the cycle
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wind-data
+  cancel-in-progress: false
+
+jobs:
+  wind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: wind-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install --quiet numpy pygrib
+      - name: Self-test
+        run: python tools/wind/test_hrrr_wind.py
+      - name: What's published now
+        id: now
+        run: |
+          run=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/manifest.json" 2>/dev/null \
+                | python -c "import json,sys; r=json.load(sys.stdin)['run']; print(r[0:4]+r[5:7]+r[8:10]+r[11:13])" 2>/dev/null || true)
+          echo "published run: ${run:-none}"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Fetch and convert the newest HRRR run
+        id: build
+        run: |
+          set +e
+          python tools/wind/hrrr_wind.py out ${{ steps.now.outputs.run && format('--skip-run {0}', steps.now.outputs.run) || '' }}
+          code=$?
+          set -e
+          if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ $code -ne 0 ]; then echo "::warning::No HRRR run could be fetched - the release keeps the last one."; exit 1; fi
+          echo "new=true" >> "$GITHUB_OUTPUT"
+          ls -l out
+      - name: Publish to the wind-latest release
+        if: steps.build.outputs.new == 'true'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Wind map data (NOAA HRRR)" --prerelease \
+              --notes "Hourly NOAA HRRR 10 m winds for the Njord Weather wind map. Replaced automatically every hour by .github/workflows/wind.yml - don't edit by hand."
+          fi
+          # hour files first (new names, nothing is replaced), then the manifest that points at them
+          gh release upload "$TAG" out/wind-*.png --clobber
+          gh release upload "$TAG" out/manifest.json --clobber
+          # keep this run and the one before (apps may still hold the previous manifest)
+          keep=$(gh release view "$TAG" --json assets -q '.assets[].name' | sed -n 's/^wind-\([0-9]\{10\}\)-f[0-9][0-9]\.png$/\1/p' | sort -u | tail -n 2)
+          echo "keeping runs: $keep"
+          gh release view "$TAG" --json assets -q '.assets[].name' | while read -r a; do
+            r=$(echo "$a" | sed -n 's/^wind-\([0-9]\{10\}\)-f[0-9][0-9]\.png$/\1/p')
+            if [ -n "$r" ] && ! echo "$keep" | grep -qx "$r"; then
+              echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
+            fi
+          done
+      - name: Check what the app will get
+        if: steps.build.outputs.new == 'true'
+        run: |
+          sleep 3
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/manifest.json" | head -c 400; echo
