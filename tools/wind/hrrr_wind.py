@@ -87,7 +87,9 @@ def idx_ranges(idx_text, fields=FIELDS):
     out = {}
     for i, (off, key) in enumerate(rows):
         if key in fields and key not in out:
-            out[key] = [off, rows[i + 1][0] - 1 if i + 1 < len(rows) else None]
+            # the next message that starts further on (sub-messages "n.2" share an offset)
+            nxt = next((o for o, _ in rows[i + 1:] if o > off), None)
+            out[key] = [off, nxt - 1 if nxt is not None else None]
     missing = [f for f in fields if f not in out]
     if missing:
         raise ValueError("idx lacks " + ", ".join(missing))
@@ -188,7 +190,7 @@ class Binner:
 
 def encode_rgba(u, v, mask, p=None):
     q = lambda x: np.clip(np.rint(127.5 + 127.5 * np.nan_to_num(x) / SCALE), 0, 255).astype(np.uint8)
-    rgba = np.zeros((NY, NX, 4), dtype=np.uint8)
+    rgba = np.zeros(np.shape(u) + (4,), dtype=np.uint8)  # (NY, NX) here; the GFS job reuses it
     rgba[..., 0] = np.where(mask, q(u), 128)
     rgba[..., 1] = np.where(mask, q(v), 128)
     if p is None:

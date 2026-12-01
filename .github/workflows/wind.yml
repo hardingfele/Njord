@@ -1,9 +1,14 @@
-name: Wind map data (HRRR)
+name: Wind map data (HRRR + GFS)
 
 # Build 64: the Njord Weather wind map's data. Every hour this takes the newest
 # complete NOAA HRRR run's 10 m winds (range requests - a few MB, not the
 # ~150 MB files), makes one small PNG per forecast hour plus manifest.json
 # (tools/wind/hrrr_wind.py), and puts them on the fixed release "wind-latest".
+# build 64: worldwide too - when a newer NOAA GFS cycle (every 6 h) is complete,
+# tools/wind/gfs_wind.py makes gwind-*.png (0.5 degree, whole globe) plus
+# global-manifest.json on the same release. The two models are independent:
+# each has its own "nothing new" check and clean-up, and a GFS hiccup never
+# stops HRRR from publishing (or the other way round).
 # The app reads them through Njord's Cloudflare relay (/wind/...), which
 # caches them, so GitHub sees a handful of downloads an hour.
 # Free: this repo is public, and public repos get Actions minutes for free.
@@ -25,13 +30,13 @@ concurrency:
 jobs:
   wind:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: wind-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install
@@ -41,10 +46,13 @@ jobs:
       - name: What's published now
         id: now
         run: |
-          run=$(curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/manifest.json" 2>/dev/null \
-                | python -c "import json,sys; r=json.load(sys.stdin)['run']; print(r[0:4]+r[5:7]+r[8:10]+r[11:13])" 2>/dev/null || true)
-          echo "published run: ${run:-none}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          tag() { python -c "import json,sys; r=json.load(sys.stdin)['run']; print(r[0:4]+r[5:7]+r[8:10]+r[11:13])" 2>/dev/null; }
+          run=$(curl -fsSL "$base/manifest.json" 2>/dev/null | tag || true)
+          grun=$(curl -fsSL "$base/global-manifest.json" 2>/dev/null | tag || true)
+          echo "published HRRR run: ${run:-none}, GFS cycle: ${grun:-none}"
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "grun=$grun" >> "$GITHUB_OUTPUT"
       - name: Fetch and convert the newest HRRR run
         id: build
         run: |
@@ -53,30 +61,79 @@ jobs:
           code=$?
           set -e
           if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if [ $code -ne 0 ]; then echo "::warning::No HRRR run could be fetched - the release keeps the last one."; exit 1; fi
+          if [ $code -ne 0 ]; then
+            # the job still goes red at the end, after GFS has had its turn
+            echo "::warning::No HRRR run could be fetched - the release keeps the last one."
+            echo "failed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           echo "new=true" >> "$GITHUB_OUTPUT"
           ls -l out
-      - name: Publish to the wind-latest release
-        if: steps.build.outputs.new == 'true'
+      - name: Fetch and convert the newest GFS cycle (worldwide)
+        id: gfs
+        run: |
+          if ! python tools/wind/test_gfs_wind.py > gfs-test.log 2>&1; then
+            cat gfs-test.log
+            echo "::warning::GFS self-test failed - worldwide data skipped this hour."
+            echo "failed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          set +e
+          python tools/wind/gfs_wind.py gout ${{ steps.now.outputs.grun && format('--skip-run {0}', steps.now.outputs.grun) || '' }}
+          code=$?
+          set -e
+          if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ $code -ne 0 ]; then
+            echo "::warning::No GFS cycle could be fetched - the release keeps the last worldwide data."
+            echo "failed=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "new=true" >> "$GITHUB_OUTPUT"
+          ls -l gout
+      - name: Make sure the release exists
+        if: steps.build.outputs.new == 'true' || steps.gfs.outputs.new == 'true'
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "Wind map data (NOAA HRRR)" --prerelease \
               --notes "Hourly NOAA HRRR 10 m winds for the Njord Weather wind map. Replaced automatically every hour by .github/workflows/wind.yml - don't edit by hand."
           fi
+      - name: Publish HRRR to the wind-latest release
+        if: ${{ !cancelled() && steps.build.outputs.new == 'true' }}
+        run: |
           # hour files first (new names, nothing is replaced), then the manifest that points at them
           gh release upload "$TAG" out/wind-*.png --clobber
           gh release upload "$TAG" out/manifest.json --clobber
-          # keep this run and the one before (apps may still hold the previous manifest)
-          keep=$(gh release view "$TAG" --json assets -q '.assets[].name' | sed -n 's/^wind-\([0-9]\{10\}\)-f[0-9][0-9]\.png$/\1/p' | sort -u | tail -n 2)
-          echo "keeping runs: $keep"
-          gh release view "$TAG" --json assets -q '.assets[].name' | while read -r a; do
-            r=$(echo "$a" | sed -n 's/^wind-\([0-9]\{10\}\)-f[0-9][0-9]\.png$/\1/p')
-            if [ -n "$r" ] && ! echo "$keep" | grep -qx "$r"; then
-              echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
-            fi
+          # keep this run and the one before (apps may still hold the previous manifest); HRRR files only
+          gh release view "$TAG" --json assets -q '.assets[].name' | python tools/wind/release_keep.py wind | while read -r a; do
+            echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
+          done
+      - name: Publish GFS to the wind-latest release
+        if: ${{ !cancelled() && steps.gfs.outputs.new == 'true' }}
+        run: |
+          gh release upload "$TAG" gout/gwind-*.png --clobber
+          gh release upload "$TAG" gout/global-manifest.json --clobber
+          # keep this cycle and the one before; GFS files only
+          gh release view "$TAG" --json assets -q '.assets[].name' | python tools/wind/release_keep.py gwind | while read -r a; do
+            echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
           done
       - name: Check what the app will get
-        if: steps.build.outputs.new == 'true'
+        if: ${{ !cancelled() && (steps.build.outputs.new == 'true' || steps.gfs.outputs.new == 'true') }}
         run: |
           sleep 3
-          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/manifest.json" | head -c 400; echo
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          curl -fsSL "$base/manifest.json" | head -c 400; echo
+          curl -fsSL "$base/global-manifest.json" | head -c 400; echo
+      - name: Result
+        if: ${{ !cancelled() }}
+        run: |
+          fail=0
+          if [ "${{ steps.build.outputs.failed }}" = "true" ]; then
+            echo "::error::HRRR: no run could be fetched this hour (see the HRRR step's log)."; fail=1
+          fi
+          if [ "${{ steps.gfs.outputs.failed }}" = "true" ]; then
+            # one missed GFS cycle is a hiccup; red only once the worldwide data is a day old (or was never published)
+            age=$(python -c "import datetime as d,sys; s=sys.argv[1]; print(int((d.datetime.now(d.timezone.utc)-d.datetime.strptime(s,'%Y%m%d%H').replace(tzinfo=d.timezone.utc)).total_seconds()//3600) if s else 9999)" "${{ steps.now.outputs.grun }}")
+            if [ "$age" -ge 24 ]; then
+              echo "::error::GFS: no cycle could be fetched and the published worldwide data is ${age} h old (or missing) - see the GFS step's log."; fail=1
+            else
+              echo "::warning::GFS: no cycle could be fetched this hour; the published cycle is ${age} h old, so not failing the job."
+            fi
+          fi
+          exit $fail
