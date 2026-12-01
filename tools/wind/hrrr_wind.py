@@ -11,7 +11,10 @@ them into earth-relative winds on a 0.25 degree lat/lon grid over the lower
   wind-YYYYMMDDHH-fFF.png  one per forecast hour, 8-bit RGBA:
                            R = U (west->east), G = V (south->north), both
                            byte = round(127.5 + 127.5 * value / SCALE), SCALE = 40 m/s;
-                           B = 255 where HRRR has data, 0 outside its domain;
+                           B = 0 outside HRRR's domain; inside it the sea-level
+                           pressure, byte = round((hPa - 950) / 0.5) + 1 clipped
+                           to 1..254 (950 to 1076.5 hPa), or 255 where the
+                           pressure field was missing (build 64: pressure map);
                            A = 255 (always opaque: canvases premultiply alpha)
                            row 0 is the north edge, column 0 the west edge.
   manifest.json            grid, scale, run time and the hour files.
@@ -44,6 +47,8 @@ SCALE = 40.0                                # m/s at byte 0 / 255
 LOOKBACK = 8                                # hours of runs to try, newest first
 UA = "NjordWeather-wind/1.0 (https://longshiplabs.llc)"
 FIELDS = ("UGRD:10 m above ground", "VGRD:10 m above ground")
+PFIELD = "MSLMA:mean sea level"             # HRRR's sea-level pressure (MAPS reduction), Pa
+PBASE, PSTEP = 950.0, 0.5                   # hPa at byte 1, hPa per byte
 
 
 # ---------- HTTP ----------
@@ -102,12 +107,19 @@ def complete(run, hours, head=None):
 
 
 def fetch_uv_grib(run, f, get=http):
-    """the U and V GRIB2 messages of one hour, as one small GRIB2 file"""
+    """the U and V GRIB2 messages of one hour, and sea-level pressure when the
+    .idx has it (the map still works without), as one small GRIB2 file"""
     idx = get(run_url(run, f) + ".idx")
     if idx is None:
         raise RuntimeError("no idx for f%02d" % f)
+    text = idx.decode("utf-8", "replace")
+    rngs = idx_ranges(text)
+    try:
+        rngs += idx_ranges(text, (PFIELD,))
+    except ValueError:
+        print("f%02d: no %s in the idx; wind only" % (f, PFIELD))
     parts = []
-    for rng in idx_ranges(idx.decode("utf-8", "replace")):
+    for rng in rngs:
         b = get(run_url(run, f), rng=rng)
         if not b or b[:4] != b"GRIB":
             raise RuntimeError("bad GRIB range for f%02d" % f)
@@ -118,7 +130,7 @@ def fetch_uv_grib(run, f, get=http):
 # ---------- decode ----------
 
 def decode(grib_bytes, tmp):
-    """(u, v, lats, lons, lov, latin1, grid_relative) from the two messages"""
+    """(u, v, lats, lons, lov, latin1, grid_relative, p_hPa or None)"""
     import pygrib                       # only needed for real data
     with open(tmp, "wb") as fh:
         fh.write(grib_bytes)
@@ -127,13 +139,15 @@ def decode(grib_bytes, tmp):
     g.close()
     u = next(m for m in msgs if m.shortName in ("10u", "u", "ugrd") or "U component" in m.name)
     v = next(m for m in msgs if m.shortName in ("10v", "v", "vgrd") or "V component" in m.name)
+    pm = next((m for m in msgs if m.shortName in ("mslma", "prmsl", "msl") or "sea level" in m.name.lower()), None)
     lats, lons = u.latlons()
     try:
         rel = bool(u["uvRelativeToGrid"])
     except Exception:
         rel = True                      # HRRR's winds are grid-relative
+    p = np.asarray(pm.values, dtype=np.float64) / 100.0 if pm is not None else None
     return (np.asarray(u.values, dtype=np.float64), np.asarray(v.values, dtype=np.float64),
-            lats, lons, float(u["LoVInDegrees"]), float(u["Latin1InDegrees"]), rel)
+            lats, lons, float(u["LoVInDegrees"]), float(u["Latin1InDegrees"]), rel, p)
 
 
 # ---------- regrid ----------
@@ -172,12 +186,16 @@ class Binner:
         return (self.n > 0).reshape(NY, NX)
 
 
-def encode_rgba(u, v, mask):
+def encode_rgba(u, v, mask, p=None):
     q = lambda x: np.clip(np.rint(127.5 + 127.5 * np.nan_to_num(x) / SCALE), 0, 255).astype(np.uint8)
     rgba = np.zeros((NY, NX, 4), dtype=np.uint8)
     rgba[..., 0] = np.where(mask, q(u), 128)
     rgba[..., 1] = np.where(mask, q(v), 128)
-    rgba[..., 2] = np.where(mask, 255, 0)
+    if p is None:
+        rgba[..., 2] = np.where(mask, 255, 0)
+    else:
+        pb = np.clip(np.rint((np.nan_to_num(p, nan=1013.0) - PBASE) / PSTEP) + 1, 1, 254).astype(np.uint8)
+        rgba[..., 2] = np.where(mask, pb, 0)
     rgba[..., 3] = 255
     return rgba
 
@@ -195,14 +213,18 @@ def iso(t):
     return t.strftime("%Y-%m-%dT%H:%MZ")
 
 
-def manifest(run, hours):
-    return {
+def manifest(run, hours, pres=False):
+    m = {
         "v": 1, "source": "NOAA HRRR", "run": iso(run), "made": iso(dt.datetime.now(dt.timezone.utc)),
         "grid": {"west": WEST, "north": NORTH, "east": EAST, "south": SOUTH, "step": STEP, "nx": NX, "ny": NY},
         "scale": SCALE,
         "encoding": "R=U, G=V: m/s = (byte - 127.5) / 127.5 * scale; B=255 where there is data; row 0 = north",
         "hours": [{"f": f, "valid": iso(run + dt.timedelta(hours=f)), "file": name(run, f)} for f in hours],
     }
+    if pres:
+        m["pres"] = {"base": PBASE, "step": PSTEP,
+                     "encoding": "B: 0 = no data; 1..254 = hPa = base + (byte - 1) * step; 255 = no pressure"}
+    return m
 
 
 def name(run, f):
@@ -213,17 +235,18 @@ def name(run, f):
 
 def build(run, hours, out, get=http, dec=decode):
     """fetch, decode and write one run; raises if any hour fails"""
-    binner, files = None, []
+    binner, files, pres = None, [], True
     tmp = os.path.join(out, ".tmp.grib2")
     for f in hours:
         t0 = time.time()
         g = fetch_uv_grib(run, f, get)
-        u, v, lats, lons, lov, latin1, rel = dec(g, tmp)
+        u, v, lats, lons, lov, latin1, rel, p = dec(g, tmp)
         if rel:
             u, v = to_earth(u, v, lons, lov, latin1)
         if binner is None:
             binner = Binner(lats, lons)
-        data = png(encode_rgba(binner.mean(u), binner.mean(v), binner.mask))
+        pres = pres and p is not None
+        data = png(encode_rgba(binner.mean(u), binner.mean(v), binner.mask, binner.mean(p) if p is not None else None))
         p = os.path.join(out, name(run, f))
         with open(p, "wb") as fh:
             fh.write(data)
@@ -231,7 +254,7 @@ def build(run, hours, out, get=http, dec=decode):
         print("f%02d: %d KB GRIB -> %d KB PNG in %.1f s" % (f, len(g) // 1024, len(data) // 1024, time.time() - t0))
     if os.path.exists(tmp):
         os.remove(tmp)
-    m = manifest(run, hours)
+    m = manifest(run, hours, pres)
     with open(os.path.join(out, "manifest.json"), "w") as fh:
         json.dump(m, fh, separators=(",", ":"))
     return m

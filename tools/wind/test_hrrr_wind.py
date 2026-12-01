@@ -124,7 +124,7 @@ def main():
     check(not H.complete(runs[0], H.HOURS, head) and H.complete(runs[1], H.HOURS, head), "incomplete run skipped")
 
     fidx = ("1:0:d=x:UGRD:10 m above ground:anl:\n2:32:d=x:VGRD:10 m above ground:anl:\n"
-            "3:64:d=x:TMP:2 m above ground:anl:\n").encode()
+            "3:64:d=x:MSLMA:mean sea level:anl:\n4:96:d=x:TMP:2 m above ground:anl:\n").encode()
     calls = []
 
     def get(url, rng=None, **k):
@@ -133,8 +133,14 @@ def main():
             return fidx
         return b"GRIB" + b"\0" * (rng[1] - rng[0] - 3)
 
+    # a 990 hPa low over Kansas in 1020 hPa surroundings
+    def true_p(la, lo):
+        return 1020.0 - 30.0 * np.exp(-((la - 38.5) ** 2 + ((lo + 98.0) * 0.8) ** 2) / 40.0)
+    pt = true_p(lat, lon)
+
     def dec(g, tmp):
-        return ug, vg, lat, lon, LOV % 360, LATIN, True
+        check.calls = getattr(check, "calls", 0) + 1
+        return ug, vg, lat, lon, LOV % 360, LATIN, True, pt
 
     out = tempfile.mkdtemp()
     m = H.build(runs[1], H.HOURS, out, get=get, dec=dec)
@@ -148,7 +154,7 @@ def main():
     raw = open(os.path.join(out, m["hours"][0]["file"]), "rb").read()
     px = png_rgba(raw)
     check(px.shape == (105, 237, 4) and (px[..., 3] == 255).all(), "png: 237 x 105, opaque")
-    mask = px[..., 2] == 255
+    mask = px[..., 2] > 0
     du = (px[..., 0].astype(float) - 127.5) / 127.5 * 40
     dv = (px[..., 1].astype(float) - 127.5) / 127.5 * 40
     glat = H.NORTH - np.arange(H.NY)[:, None] * H.STEP + 0 * np.arange(H.NX)[None, :]
@@ -161,6 +167,11 @@ def main():
     # spot: Kansas cyclone is counter-clockwise (south wind east of the centre)
     j, i = int(round((50 - 38.5) / .25)), int(round((-95.0 + 125) / .25))
     check(dv[j, i] > 5, "png: south wind east of the low (%.1f m/s)" % dv[j, i])
+    pp = 950.0 + (px[..., 2].astype(float) - 1) * 0.5
+    pe = np.abs(pp - true_p(glat, glon))[mask]
+    check("pres" in mj and np.percentile(pe, 95) < 0.6, "png: pressure decodes (95%% within %.2f hPa)" % np.percentile(pe, 95))
+    check(abs(pp[int(round((50 - 38.5) / .25)), int(round((-98.0 + 125) / .25))] - 990) < 1.5, "png: the low's centre near 990 hPa")
+    check(sum(1 for c in calls if c[1] is not None) == 3 * 7, "three range requests per hour (U, V, pressure)")
     print("sizes:", ", ".join("%d B" % os.path.getsize(os.path.join(out, h["file"])) for h in m["hours"][:2]), "...")
     if len(sys.argv) > 1:                       # keep the files for the app's screenshot
         import shutil
