@@ -9,6 +9,9 @@ name: Wind map data (HRRR + GFS)
 # global-manifest.json on the same release. The two models are independent:
 # each has its own "nothing new" check and clean-up, and a GFS hiccup never
 # stops HRRR from publishing (or the other way round).
+# build 64: forecast radar too - HRRR's simulated composite reflectivity for
+# f01..f18 (tools/wind/hrrr_radar.py) as rad-*.png plus radar-manifest.json,
+# with its own "nothing new" check; a radar hiccup only warns.
 # The app reads them through Njord's Cloudflare relay (/wind/...), which
 # caches them, so GitHub sees a handful of downloads an hour.
 # Free: this repo is public, and public repos get Actions minutes for free.
@@ -50,8 +53,10 @@ jobs:
           tag() { python -c "import json,sys; r=json.load(sys.stdin)['run']; print(r[0:4]+r[5:7]+r[8:10]+r[11:13])" 2>/dev/null; }
           run=$(curl -fsSL "$base/manifest.json" 2>/dev/null | tag || true)
           grun=$(curl -fsSL "$base/global-manifest.json" 2>/dev/null | tag || true)
-          echo "published HRRR run: ${run:-none}, GFS cycle: ${grun:-none}"
+          rrun=$(curl -fsSL "$base/radar-manifest.json" 2>/dev/null | tag || true)
+          echo "published HRRR run: ${run:-none}, GFS cycle: ${grun:-none}, forecast radar run: ${rrun:-none}"
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "rrun=$rrun" >> "$GITHUB_OUTPUT"
           echo "grun=$grun" >> "$GITHUB_OUTPUT"
       - name: Fetch and convert the newest HRRR run
         id: build
@@ -87,8 +92,27 @@ jobs:
           fi
           echo "new=true" >> "$GITHUB_OUTPUT"
           ls -l gout
+      - name: Fetch and convert HRRR forecast radar
+        id: radar
+        run: |
+          if ! python tools/wind/test_hrrr_radar.py > radar-test.log 2>&1; then
+            cat radar-test.log
+            echo "::warning::Forecast radar self-test failed - skipped this hour."
+            exit 0
+          fi
+          set +e
+          python tools/wind/hrrr_radar.py rout ${{ steps.now.outputs.rrun && format('--skip-run {0}', steps.now.outputs.rrun) || '' }}
+          code=$?
+          set -e
+          if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ $code -ne 0 ]; then
+            echo "::warning::No HRRR run for forecast radar this hour - the release keeps the last one."
+            exit 0
+          fi
+          echo "new=true" >> "$GITHUB_OUTPUT"
+          ls -l rout
       - name: Make sure the release exists
-        if: steps.build.outputs.new == 'true' || steps.gfs.outputs.new == 'true'
+        if: steps.build.outputs.new == 'true' || steps.gfs.outputs.new == 'true' || steps.radar.outputs.new == 'true'
         run: |
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "Wind map data (NOAA HRRR)" --prerelease \
@@ -113,13 +137,22 @@ jobs:
           gh release view "$TAG" --json assets -q '.assets[].name' | python tools/wind/release_keep.py gwind | while read -r a; do
             echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
           done
+      - name: Publish forecast radar to the wind-latest release
+        if: ${{ !cancelled() && steps.radar.outputs.new == 'true' }}
+        run: |
+          gh release upload "$TAG" rout/rad-*.png --clobber
+          gh release upload "$TAG" rout/radar-manifest.json --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name' | python tools/wind/release_keep.py rad | while read -r a; do
+            echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
+          done
       - name: Check what the app will get
-        if: ${{ !cancelled() && (steps.build.outputs.new == 'true' || steps.gfs.outputs.new == 'true') }}
+        if: ${{ !cancelled() && (steps.build.outputs.new == 'true' || steps.gfs.outputs.new == 'true' || steps.radar.outputs.new == 'true') }}
         run: |
           sleep 3
           base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           curl -fsSL "$base/manifest.json" | head -c 400; echo
           curl -fsSL "$base/global-manifest.json" | head -c 400; echo
+          curl -fsSL "$base/radar-manifest.json" | head -c 400 || echo "(no forecast radar yet)"; echo
       - name: Result
         if: ${{ !cancelled() }}
         run: |
