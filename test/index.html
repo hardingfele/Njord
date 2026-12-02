@@ -13,7 +13,7 @@
 <title>Njord Weather (test)</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,300;9..144,400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Inter:wght@500&family=Fraunces:opsz,wght@9..144,300;9..144,400&display=swap" rel="stylesheet">
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
   html,body { width:100%; height:100%; overflow:hidden; background:#05070f;
@@ -352,6 +352,7 @@
           <li>Weather, place search, elevation and satellite data: <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo.com</a> (CC BY 4.0)</li>
           <li>Terrain: Copernicus DEM GLO-90. Ground type: Copernicus Climate Change Service / ERA5</li>
           <li>US forecasts and alerts: NOAA National Weather Service</li>
+          <li>Forecasts outside the US: <a href="https://www.met.no/" target="_blank" rel="noopener">MET Norway</a> (CC BY 4.0)</li>
         </ul>
         <ul class="cr-free" hidden>
           <li>Forecasts and alerts: NOAA National Weather Service</li>
@@ -362,7 +363,8 @@
           <li>Aurora and solar wind: NOAA Space Weather Prediction Center</li>
           <li>UV index: U.S. EPA and National Weather Service. Tides: NOAA CO-OPS</li>
           <li>Aviation (Njord Piloten): METARs and TAFs from NOAA Aviation Weather Center (aviationweather.gov). Runways: <a href="https://ourairports.com/data/" target="_blank" rel="noopener">OurAirports</a> (public domain)</li>
-          <li>Radar map: <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>, &copy; <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>; drawn with MapLibre GL JS (BSD-3-Clause)</li>
+          <li>Wind map: NOAA High-Resolution Rapid Refresh (HRRR) model, 10 m winds</li>
+          <li>Radar and wind maps: <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>, &copy; <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>; drawn with MapLibre GL JS (BSD-3-Clause)</li>
           <li>Town names: <a href="https://www.bigdatacloud.com/" target="_blank" rel="noopener">BigDataCloud</a></li>
           <li>Flags: <a href="https://flagpedia.net/" target="_blank" rel="noopener">Flagpedia.net</a>. Holidays: <a href="https://date.nager.at/" target="_blank" rel="noopener">Nager.Date</a></li>
           <li>Fonts: Figtree and Fraunces (SIL Open Font License)</li>
@@ -1072,7 +1074,7 @@ let WX_ERR = null;
    On a company network everyone shares one public IP, so other people's
    Open-Meteo use counts against the same budget. */
 let WX_WHY = "", WX_RETRY_AT = 0, WX_FETCHED = 0;
-/* where the forecast on screen came from: "om" Open-Meteo, "nws" the NOAA
+/* where the forecast on screen came from: "met" MET Norway (build 62), "om" Open-Meteo, "nws" the NOAA
    backup (US only), "cache" the last good forecast saved in this browser */
 let WX_SRC = "om", WX_SRC_AT = 0;
 /* Njord Free (app build 48) runs on NOAA alone: no Open-Meteo forecast */
@@ -1217,6 +1219,125 @@ function omForecast(P){
     return wx;
   });
 }
+/* ---- MET Norway (build 62) -------------------------------------------------
+   Njord's forecast outside the US: MET Norway's Locationforecast ("complete"),
+   through Njord's Cloudflare relay (MET asks apps to use a caching proxy).
+   MET gives hourly steps for about 2.5 days, then 6-hourly; Njord uses the
+   hourly part and Open-Meteo's hours and days after it, like NOAA in the US.
+   Units come in as °C, m/s and mm. */
+const MET_RELAY = "https://njord-met.aaran-74b.workers.dev";
+const MET_SYM = { clearsky:0, fair:1, partlycloudy:2, cloudy:3, fog:45,
+  lightrain:61, rain:63, heavyrain:65, lightrainshowers:80, rainshowers:81, heavyrainshowers:82,
+  lightsnow:71, snow:73, heavysnow:75, lightsnowshowers:85, snowshowers:85, heavysnowshowers:86,
+  /* MET's "sleet" is wet snow mixed with rain, not ice pellets: rain codes,
+     with the amount split between rain and snow so it reads as a mix */
+  lightsleet:61, sleet:63, heavysleet:65, lightsleetshowers:80, sleetshowers:81, heavysleetshowers:82 };
+/* Only where MET is the best forecast going: its own 2.5 km models (MEPS,
+   AROME-Arctic) cover the Nordic and Baltic countries and Svalbard. Elsewhere
+   MET is plain ECMWF at 9 km, and Open-Meteo's local high-resolution models
+   do better (Aaran, Dec 1: Open-Meteo has been "quite accurate" in Brussels -
+   so Brussels stays on it). */
+const MET_CC = { NO:1, SE:1, FI:1, DK:1, EE:1, LV:1, LT:1, SJ:1, AX:1, FO:1 };
+const metPlace = P => P.cc ? !!MET_CC[P.cc] : P.lat > 54.5 && P.lat < 81 && P.lng > 4 && P.lng < 32;
+function metCode(sym){
+  const s = String(sym || "").replace(/_(day|night|polartwilight)$/, "");
+  if(/thunder/.test(s)){ return /heavy/.test(s) ? 96 : 95; }
+  return MET_SYM[s] != null ? MET_SYM[s] : 3;
+}
+function metForecast(P){
+  const u = MET_RELAY + "/forecast?lat=" + P.lat.toFixed(2) + "&lon=" + P.lng.toFixed(2);
+  return fetch(u, { cache: "no-store" }).then(r => r.ok ? r.json() : Promise.reject({ status: r.status, reason: "MET Norway HTTP " + r.status }))
+    .then(j => metToWX(j, P));
+}
+function metToWX(j, P){
+  const ts = (j && j.properties && j.properties.timeseries) || [];
+  const imp = CONFIG.units === "imperial", metric = !imp;
+  const T = c => imp ? c*9/5 + 32 : c;
+  const V = ms => imp ? ms*2.236936 : windMS() ? ms : ms*3.6;
+  const L = mm => imp ? +(mm/25.4).toFixed(2) : +mm.toFixed(1);       // liquid: in or mm
+  const S = mm => imp ? +(mm*10/25.4).toFixed(1) : +mm.toFixed(1);    // snow depth (~10:1): in or cm
+  const pad = n => String(n).padStart(2, "0");
+  const local = t => { const q = zonedParts(new Date(t), P.tz); return q.year + "-" + pad(q.month) + "-" + pad(q.day) + "T" + pad(q.hour) + ":" + pad(q.minute); };
+  const now = Date.now() - 3600e3;
+  const hours = [], periods = [];
+  for(const st of ts){
+    const t = Date.parse(st.time), d = st.data || {}, i = (d.instant && d.instant.details) || {};
+    const n12 = d.next_12_hours;
+    const lt = local(t);
+    if(n12 && n12.details && n12.details.probability_of_precipitation != null && /T(06|18):00$/.test(lt))
+      periods.push({ start: lt, end: local(t + 12*3600e3), pop: n12.details.probability_of_precipitation });
+    const n1 = d.next_1_hours;
+    if(!n1 || t < now || i.air_temperature == null) continue;
+    /* MET's next_1_hours is the hour AFTER the step; Njord's hours carry the
+       hour BEFORE (Open-Meteo's way), so the amount lands on the next step */
+    const code = metCode(n1.summary && n1.summary.symbol_code);
+    const mm = (n1.details && n1.details.precipitation_amount) || 0;
+    const sleet = /sleet/.test((n1.summary && n1.summary.symbol_code) || ""), snowy = code >= 71 && code <= 86;
+    const tF = i.air_temperature*9/5 + 32, mph = (i.wind_speed || 0)*2.236936, rh = i.relative_humidity;
+    hours.push({ time: lt, ms: t,
+      temp: Math.round(T(i.air_temperature)),
+      feels: Math.round(T((feelsF(tF, mph, rh) - 32)*5/9)),
+      pop: n1.details && n1.details.probability_of_precipitation != null ? n1.details.probability_of_precipitation : null,
+      code, wind: Math.round(V(i.wind_speed || 0)),
+      dir: isFinite(i.wind_from_direction) ? i.wind_from_direction : null,
+      gust: Math.round(V(i.wind_speed_of_gust != null ? i.wind_speed_of_gust : i.wind_speed || 0)),
+      cloud: i.cloud_area_fraction != null ? Math.round(i.cloud_area_fraction) : null,
+      humid: rh != null ? Math.round(rh) : null,
+      _mm: mm, _rain: sleet ? mm/2 : snowy ? 0 : mm, _snow: sleet ? mm/2 : snowy ? mm : 0 });
+  }
+  if(hours.length < 6) throw { reason: "MET Norway had no hourly forecast here" };
+  /* shift amounts onto the hour they end in */
+  for(let k = hours.length - 1; k >= 0; k--){
+    const prev = hours[k - 1], h = hours[k];
+    const src = prev && h.ms - prev.ms === 3600e3 ? prev : null;
+    h.amt = src ? L(src._mm) : null; h.rain = src ? L(src._rain) : null; h.snow = src ? S(src._snow) : null;
+  }
+  const first = hours[0];
+  for(const h of hours){ delete h.ms; delete h._mm; delete h._rain; delete h._snow; }
+  const meta = j.properties.meta || {};
+  return {
+    issued: Date.parse(meta.updated_at || "") || null,
+    temp: first.temp, feels: first.feels, humid: first.humid, code: first.code, cloud: first.cloud,
+    wind: first.wind, gust: first.gust, dir: first.dir, precip: first.amt || 0,
+    days: [], hours, periods, at: Date.now()
+  };
+}
+/* MET's hours for as long as it has them, then Open-Meteo's; days built from
+   MET's hours where they cover the day, Open-Meteo's after that */
+function metExtend(m, o){
+  const lastH = m.hours[m.hours.length - 1].time;
+  const hours = m.hours.concat(o ? o.hours.filter(h => h.time > lastH) : []);
+  const byDay = new Map();
+  for(const h of m.hours){ const d = h.time.slice(0, 10); if(!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(h); }
+  const days = [];
+  let i = 0;
+  for(const [date, hs] of byDay){
+    const hr = h => +h.time.slice(11, 13);
+    const day = hs.filter(h => hr(h) >= 7 && hr(h) <= 19);
+    if(i++ > 0 && hs.length < 20) break;                   // MET's hourly part ends mid-day: Open-Meteo from here
+    const pick = day.length ? day : hs;
+    const od = o && o.days.find(d => d.date === date);
+    let sx = 0, sy = 0;
+    hs.forEach(h => { if(h.dir != null){ sx += h.wind*Math.sin(h.dir*Math.PI/180); sy += h.wind*Math.cos(h.dir*Math.PI/180); } });
+    const amts = hs.map(h => h.amt).filter(v => v != null);
+    days.push({ date,
+      code: pick.reduce((a, h) => CODE_RANK(h.code) > CODE_RANK(a) ? h.code : a, pick[0].code),
+      /* today's hours start now: Open-Meteo's whole-day high is the floor */
+      hi: Math.max(...hs.map(h => h.temp), i === 1 && od ? od.hi : -999),
+      lo: Math.min(...hs.map(h => h.temp)),
+      pop: Math.max(...hs.map(h => h.pop || 0)),
+      amt: amts.length ? +amts.reduce((a, b) => a + b, 0).toFixed(CONFIG.units === "imperial" ? 2 : 1) : null,
+      wind: Math.max(...hs.map(h => h.wind)), gust: Math.max(...hs.map(h => h.gust)),
+      dir: sx || sy ? (Math.atan2(sx, sy)*180/Math.PI + 360) % 360 : null });
+  }
+  const lastD = days.length ? days[days.length - 1].date : "";
+  const wx = Object.assign({}, m, {
+    hours, days: days.concat(o ? o.days.filter(d => d.date > lastD) : []).slice(0, 10), ext: !!o });
+  const today = wx.days[0] && wx.days[0].hi;
+  dayNight(wx);
+  if(wx.days[0] && today != null) wx.days[0].hi = Math.max(wx.days[0].hi, today);
+  return wx;
+}
 function loadWeather(){
   if(NJ_FREE){ loadWeatherFree(); return; }
   if(usPlace(PLACE)){ loadWeatherUS(); return; }      // build 51: NOAA first in the US
@@ -1224,17 +1345,27 @@ function loadWeather(){
      current: use it instead of asking Open-Meteo again. */
   try {
     const j = JSON.parse(STORE.get(wxCacheKey()) || "null");
-    if(j && j.src === "om" && realNow() - j.at < 10*60000){
+    if(j && (j.src === "om" || j.src === "met") && realNow() - j.at < 10*60000){
       const c = loadSavedForecast();
-      if(c){ acceptWX(c.wx, "om", c.at); WX_FETCHED = c.at; wxFails = 0; WX_WHY = ""; return; }
+      if(c){ acceptWX(c.wx, j.src, c.at); WX_FETCHED = c.at; wxFails = 0; WX_WHY = ""; return; }
     }
   } catch(e){}
   const P = PLACE, stamp = P.lat + "," + P.lng;
-  omForecast(P).then(wx => {
+  /* build 62: MET Norway first, Open-Meteo for the days after it - or alone
+     when MET can't be had */
+  const err = e => ({ err: e });
+  const metAsk = metPlace(P) ? metForecast(P).catch(err) : Promise.resolve({ err: "not used", skip: true });
+  Promise.all([metAsk, omForecast(P).catch(err)]).then(([m, o]) => {
+    if(m.err && o.err) throw o.err;
+    if(m.skip){ MET_STATE = "not used"; return { wx: o, src: "om" }; }
+    if(m.err){ MET_STATE = "failed: " + errText(m.err); return { wx: o, src: "om" }; }
+    MET_STATE = "ok";
+    return { wx: metExtend(m, o.err ? null : o), src: "met" };
+  }).then(({ wx, src }) => {
     if(PLACE.lat + "," + PLACE.lng !== stamp) return;      // moved mid-flight
     WX = wx;
-    saveForecast(WX, "om");
-    acceptWX(WX, "om");
+    saveForecast(WX, src);
+    acceptWX(WX, src);
     wxFails = 0; WX_WHY = ""; WX_RETRY_AT = 0;
     clearTimeout(wxTimer);     // a pending back-off retry is no longer needed
   }).catch(err => {
@@ -1391,7 +1522,7 @@ function acceptWX(wx, src, at){
    only when nothing fresher can be had, and always labelled with its age. */
 const wxCacheKey = () => "weather.wx.v1:" + placeKey() + ":" + CONFIG.units + (windMS() ? "-ms" : "");
 function saveForecast(wx, src){
-  const o = {}; for(const k of ["temp","feels","humid","code","cloud","wind","gust","dir","precip","days","hours"]) o[k] = wx[k];
+  const o = {}; for(const k of ["temp","feels","humid","code","cloud","wind","gust","dir","precip","days","hours","periods"]) o[k] = wx[k];
   STORE.set(wxCacheKey(), JSON.stringify({ at: realNow(), src, wx: o }));
 }
 function loadSavedForecast(){
@@ -1573,9 +1704,22 @@ function nwsHourlyToWX(j, g){
            cloud: now.sky != null ? Math.round(now.sky) : CODE_CLOUD(c.code),
            wind: c.wind, gust: c.gust, dir: c.dir, precip: c.amt, days, hours: out, at: Date.now() };
 }
+/* Resuming after a day in the background, the first NOAA answer can be the
+   copy from the last visit (Aaran, Nov 30: banner said NOAA was 22 h behind,
+   a refresh seconds later was current). So the hourly forecast skips the
+   WebView's HTTP cache, and an answer over 6 h old is asked for once more
+   before the "NOAA is behind" notice is believed. */
 function nwsForecast(P){
+  const old = wx => !wx.issued || Date.now() - wx.issued > 6*3600e3;
+  return nwsForecastOnce(P).then(wx => !old(wx) ? wx
+    : new Promise(ok => setTimeout(ok, 4000))
+        .then(() => nwsForecastOnce(P))
+        .then(w2 => (w2.issued || 0) > (wx.issued || 0) ? w2 : wx, () => wx));
+}
+function nwsForecastOnce(P){
   const key = "weather.points.v1:" + placeKey(), gkey = "weather.grid.v1:" + placeKey();
-  const cached = STORE.get(gkey) ? STORE.get(key) : null;    // need both addresses
+  const pkey = "weather.p12.v1:" + placeKey();
+  const cached = STORE.get(gkey) && STORE.get(pkey) ? STORE.get(key) : null;    // need every address
   /* the raw grid rides along (same address loadGrid uses, so its 14-min cache
      is shared); the forecast still works without it */
   const grid = () => {
@@ -1584,12 +1728,22 @@ function nwsForecast(P){
     return cachedJSON(gu, 14*60000, x => fetch(x, OBS_HDR).then(r => r.ok ? r.json() : Promise.reject("grid " + r.status)))
       .catch(() => null);
   };
+  /* build 61: NOAA's 12-hour day/night periods, for their chance of
+     precipitation - a period's chance is for any time in those 12 hours, so
+     it runs higher than any one hour's. Optional, like the grid. */
+  const p12 = () => {
+    const pu = STORE.get(pkey);
+    if(!pu) return Promise.resolve(null);
+    return cachedJSON(pu, 14*60000, x => fetch(x, Object.assign({ cache: "no-store" }, OBS_HDR)).then(r => r.ok ? r.json() : Promise.reject("p12 " + r.status)))
+      .catch(() => null);
+  };
   return (cached ? Promise.resolve(cached)
     : fetch("https://api.weather.gov/points/" + P.lat.toFixed(4) + "," + P.lng.toFixed(4), OBS_HDR)
         .then(r => r.ok ? r.json() : Promise.reject({ reason: "NOAA points HTTP " + r.status }))
         .then(j => { const u = j.properties && j.properties.forecastHourly;
                      if(!u) throw { reason: "NOAA has no forecast here" };
                      if(j.properties.forecastGridData) STORE.set(gkey, j.properties.forecastGridData);
+                     if(j.properties.forecast) STORE.set(pkey, j.properties.forecast);
                      /* Free: NOAA knows the place's real time zone (the place list only estimates it) */
                      const tz = j.properties.timeZone;
                      if(NJ_FREE && tz && P === PLACE && PLACE.tz !== tz){
@@ -1597,17 +1751,25 @@ function nwsForecast(P){
                      }
                      STORE.set(key, u); return u; }))
     .then(u => Promise.all([
-      fetch(u, OBS_HDR).then(r => {
+      fetch(u, Object.assign({ cache: "no-store" }, OBS_HDR)).then(r => {
         if(r.ok) return r.json();
         /* NOAA re-grids an office now and then; a 404 means the saved address
            is dead, so forget it and look it up again next time. */
-        if(r.status === 404){ STORE.set(key, ""); STORE.set(gkey, ""); }
+        if(r.status === 404){ STORE.set(key, ""); STORE.set(gkey, ""); STORE.set(pkey, ""); }
         return Promise.reject({ reason: "NOAA hourly HTTP " + r.status });
       }),
-      grid()]))
-    .then(([j, g]) => nwsHourlyToWX(j, g));
+      grid(), p12()]))
+    .then(([j, g, p]) => { const wx = nwsHourlyToWX(j, g); wx.periods = nwsPeriods(p); return wx; });
 }
-let NWS_STATE = "not used";
+/* [{ start, end, pop }] in the place's local time ("2026-12-01T18:00"), the
+   same form as the hours' times, so spans compare as strings */
+function nwsPeriods(p){
+  const per = (p && p.properties && p.properties.periods) || [];
+  return per.map(q => ({ start: String(q.startTime).slice(0, 16), end: String(q.endTime).slice(0, 16),
+                         pop: q.probabilityOfPrecipitation ? q.probabilityOfPrecipitation.value : null }))
+            .filter(q => q.pop != null);
+}
+let NWS_STATE = "not used", MET_STATE = "not used";
 function backupForecast(stamp){
   const P = PLACE;
   const usLike = usPlace(P);
@@ -1635,6 +1797,7 @@ function backupForecast(stamp){
 function wxSourceNote(){
   if(WX_SRC === "nws") return NJ_FREE || usPlace(PLACE) ? "" : "NOAA forecast";
   if(WX_SRC === "om" && !NJ_FREE && usPlace(PLACE) && /^failed/.test(NWS_STATE)) return "backup forecast";
+  if(WX_SRC === "om" && !NJ_FREE && !usPlace(PLACE) && /^failed/.test(MET_STATE)) return "backup forecast";
   if(WX_SRC === "cache"){
     const mins = Math.round((realNow() - WX_SRC_AT)/60000);
     return "saved forecast, " + (mins < 60 ? mins + " min" : Math.round(mins/60) + " h") + " old";
@@ -5188,7 +5351,7 @@ function drawPropLights(){
    into the wind, so how much of the rotor disc shows encodes direction, and
    they turn from 6 mph up and are parked in a gale. Turbines only
    appear on open farm or town land; the flag goes everywhere. */
-let TURBINES = [], FLAG_X = 0, FLAG_EXT = 0, FLAG_PH = 0;
+let TURBINES = [], FLAG_X = 0, FLAG_EXT = 0, FLAG_PH = 0, FLAG_FRONT = false;
 function seedWindMachines(){
   TURBINES = [];
   const kind = PROPS.kind, bk = biomeKind();
@@ -5217,6 +5380,7 @@ function placeFlag(){
   const clear = x => !propsHit(x, 40*K)
                      && !PROPS.lights.some(l => Math.abs(l.x - x) < 45*K)
                      && dryAt(x) && x > edge && x < W - edge;
+  FLAG_FRONT = false;
   FLAG_X = [0.34, 0.24, 0.82, 0.90].map(f => f*W).find(clear);
   /* none of the usual spots: any dry ground that is free, else no flag */
   if(FLAG_X == null) for(let x = edge; x < W - edge; x += 10*K) if(clear(x)){ FLAG_X = x; break; }
@@ -5226,6 +5390,7 @@ function placeFlag(){
   if(FLAG_X == null){
     const front = x => !PROPS.lights.some(l => Math.abs(l.x - x) < 30*K) && dryAt(x) && x > edge && x < W - edge;
     FLAG_X = [0.88, 0.12, 0.80, 0.20, 0.70, 0.30].map(f => f*W).find(front);
+    FLAG_FRONT = FLAG_X != null;
   }
   if(FLAG_X == null) return;
   TREES = TREES.filter(t => Math.abs(t.x - FLAG_X) > 45*K);
@@ -5818,7 +5983,11 @@ function drawFlag(tSec){
   if(FLAG_X == null) return;               // no dry ground for it
   const S = SCENE, x = FLAG_X;
   const gy = nearY(x) + 3*K, poleH = H*0.10, topY = gy - poleH;
-  ctx.fillStyle = rgba(PAL.near, 1);
+  /* app build 63: standing in front of the town, a pole the colour of the
+     near ground vanished against the dark buildings behind it (Aaran, Dec 1).
+     There it takes a lighter, metal tone, between the near ground and the
+     mid hills, so it reads against them; in the open it stays dark. */
+  ctx.fillStyle = rgba(FLAG_FRONT ? mixc(PAL.near, PAL.mid, 0.6) : PAL.near, 1);
   const pw = Math.max(1.4, 2*K);
   ctx.fillRect(x - pw/2, topY, pw, poleH);
   ctx.beginPath(); ctx.arc(x, topY, pw*1.3, 0, 6.283); ctx.fill();
@@ -7929,7 +8098,7 @@ function setPlace(p){
   clearOverrides(false);
   TIME_OFFSET = 0;
   PLAY = 0;
-  WX = null; WX_LIVE = null; WX_STATE = "loading"; wxFails = 0; WX_ERR = null; WX_SRC = "om"; NWS_STATE = "not used";
+  WX = null; WX_LIVE = null; WX_STATE = "loading"; wxFails = 0; WX_ERR = null; WX_SRC = "om"; NWS_STATE = "not used"; MET_STATE = "not used";
   try { syncSettings(); } catch(e){}
   OBS = null; OBS_STATE = "none"; GRID = null; GRID_STATE = "none";
   SAT_SERIES = null; SAT_STATE = "not requested yet"; SAT_LAST = null;

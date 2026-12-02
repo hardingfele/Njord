@@ -229,7 +229,7 @@ html.app #q { padding-right: 46px; }
 html:not(.phone) #phMini { display: none; }
 #phMini .mn { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #phMini .mt { font-weight: 500; font-size: 17px; }
-#phMini img { width: 28px; height: 28px; }
+#phMini img { width: 46px; height: 46px; margin: -10px -6px -10px 0; }   /* build 55: bigger, bar height unchanged */
 
 /* ---- build 8 ------------------------------------------------------------ */
 /* longer place names step down a size instead of being cut off */
@@ -244,6 +244,11 @@ html:not(.phone) #phMini { display: none; }
 /* ---- build 12: My location -------------------------------------------- */
 .chip.here svg { margin-right: 2px; }
 #phHero .hpin { display: inline-block; margin-right: 6px; opacity: .85; vertical-align: 0.05em; }
+/* build 64: the pin is a button - a bigger touch area than it looks */
+#phHero .hpinB { border: none; background: none; color: inherit; font: inherit; padding: 10px 6px 10px 10px; margin: -10px 2px -10px -10px; cursor: pointer; }
+#phHero .hpinB.off { opacity: .6; }
+#phHero .hpinB.busy svg { animation: hpinPulse .9s ease-in-out infinite; }
+@keyframes hpinPulse { 50% { opacity: .3; transform: translateY(-2px); } }
 
 /* ---- build 13: date and holidays in the open day ---------------------- */
 .fxDate { font: 600 13px/1.3 Figtree, system-ui, sans-serif; letter-spacing: .02em; color: #fff; margin: 2px 0 6px; }
@@ -377,7 +382,6 @@ html:not(.phone) #phPlacesH, html:not(.phone) #phPlaces { display: none; }
   border-radius: 14px; padding: 10px 12px 8px; color: #e8eef5; box-shadow: 0 6px 24px rgba(0,0,0,.35); }
 .rdRow { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
 .rdRow input { flex: 1; accent-color: #78e0f2; }
-#rdTimeF { font-variant-numeric: tabular-nums; font-size: 13px; min-width: 64px; text-align: right; }
 .rdPlay { width: 38px; height: 38px; border-radius: 50%; background: #c8463c; border: 0; color: #fff; font-size: 13px; cursor: pointer; flex: none; }
 .rdBar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; }
 .rdBar i { flex: 1; }
@@ -399,6 +403,10 @@ html:not(.phone) #phPlacesH, html:not(.phone) #phPlaces { display: none; }
 .rdGear { padding: 8px 10px; display: flex; align-items: center; }
 .rdLay .rdHead { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: #8aa3b8; cursor: default; padding-bottom: 4px; }
 .rdTop, .rdZoom, .rdBot { z-index: 3; }
+/* build 64: past Now the radar is HRRR's forecast - said on the map itself, so a screenshot says it too */
+.frBadge { position: absolute; left: 50%; transform: translateX(-50%); top: calc(66px + env(safe-area-inset-top)); z-index: 3;
+  padding: 5px 12px; border-radius: 14px; background: rgba(242,196,109,.95); color: #1a1406;
+  font: 700 12px/1.2 Figtree, system-ui, sans-serif; letter-spacing: .06em; text-transform: uppercase; pointer-events: none; }
 /* build 52: the open menus sit over the zoom buttons, not under them */
 .rdLay { z-index: 5; }
 /* build 40: the map library's own CSS (loaded later) sets .maplibregl-map to
@@ -424,12 +432,28 @@ html:not(.phone) #phPlacesH, html:not(.phone) #phPlaces { display: none; }
 #devBox .devH { font: 600 12px/1 Figtree, system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; color: #f2c46d; margin-bottom: 8px; }
 #devBox .devRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14.5px; color: #e8eef8; }
 #devBox .devRow input { width: 20px; height: 20px; accent-color: #f2c46d; }
+#devBox .devRow select { font: 500 14px Figtree, system-ui, sans-serif; color: #e8eef8; background: rgba(255,255,255,.06); border: 1px solid rgba(242,196,109,.45); border-radius: 8px; padding: 6px 8px; }
 #devBox .devNote { margin-top: 6px; font-size: 12px; color: #9fb0c8; }
 
 /* app build 49: forecast-source notice under the hero */
 .srcNote { pointer-events: auto; margin: 10px 0 0; max-width: 340px; padding: 8px 12px; border-radius: 12px;
   background: rgba(20,27,41,.78); border: 1px solid rgba(242,196,109,.5); color: #f3e2bd;
   font: 500 13px/1.35 Figtree, system-ui, sans-serif; text-align: left; }
+
+/* build 64: service notice under the place name - the source notice's glass,
+   with a small round mark: cool blue for info, the notice gold for warn */
+.njNotice { pointer-events: auto; display: flex; align-items: flex-start; gap: 9px; margin: 10px 0 0; max-width: 360px;
+  padding: 8px 6px 8px 10px; border-radius: 12px; background: rgba(20,27,41,.78); border: 1px solid rgba(120,200,240,.45);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); text-shadow: none;
+  color: #e3edf8; font: 500 13px/1.35 Figtree, system-ui, sans-serif; text-align: left; }
+.njNotice.warn { border-color: rgba(242,196,109,.6); color: #f3e2bd; }
+.njNi { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 0; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: rgba(120,200,240,.22); color: #9fdcf5; font: 700 11.5px/1 Figtree, system-ui, sans-serif; }
+.njNotice.warn .njNi { background: rgba(242,196,109,.24); color: #f2c46d; }
+.njNt { flex: 1 1 auto; min-width: 0; padding-top: 1px; overflow-wrap: anywhere; white-space: pre-line; }
+.njNx { flex: 0 0 30px; width: 30px; height: 30px; margin: -6px -2px -6px 0; border: none; border-radius: 50%; padding: 0;
+  background: none; color: rgba(230,238,250,.75); font: 400 22px/1 Figtree, system-ui, sans-serif; cursor: pointer; }
+.njNx:active { background: rgba(255,255,255,.1); color: #fff; }
 
 /* app build 49: radar status note (card and full map) */
 .rdNote { margin-top: 8px; padding: 7px 10px; border-radius: 10px; background: rgba(20,27,41,.85);
@@ -450,6 +474,10 @@ html:not(.phone) #phPlacesH, html:not(.phone) #phPlaces { display: none; }
 .spark { display: block; width: 100%; height: 30px; margin-top: 6px; }
 .sparkDot { position: absolute; width: 0; height: 0; }
 .vbar { position: relative; height: 5px; border-radius: 3px; margin: 12px 0 4px; background: rgba(255,255,255,.08); overflow: hidden; }
+.grid2 .pc.wide { grid-column: 1 / -1; min-height: 0; }
+.pcVis.wide .vrow { display: flex; align-items: center; gap: 14px; }
+.pcVis.wide .vbar { flex: 1 1 auto; margin: 0; }
+.pcVis.wide .sub { margin-top: 6px; }
 .vbar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: #90c3f2; }
 #phGraph .gChips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px 8px; padding: 0 16px; }
 #phGraph .gChips::-webkit-scrollbar { display: none; }
@@ -548,8 +576,10 @@ html.njWeb #gfFull { padding-top: 6px; }
 #gfFull .gfReadWrap { margin-bottom: 10px; }
 
 /* ---- build 54: aurora card, detail page, globe ---- */
-.auCard { background: linear-gradient(135deg, rgba(80,240,170,.14), rgba(120,110,240,.12)); border: 1px solid rgba(110,240,180,.28); cursor: pointer; }
-.auCard.quiet { background: rgba(14,22,38,.62); border-color: rgba(160,190,235,.12); }
+/* build 56: the aurora tint sits on the same dark glass as the other cards,
+   so light text stays readable over a bright daytime sky */
+.auCard { background: linear-gradient(135deg, rgba(80,240,170,.16), rgba(120,110,240,.14)), rgba(11,15,24,.78); border: 1px solid rgba(110,240,180,.28); cursor: pointer; }
+.auCard.quiet { background: rgba(11,15,24,.74); border-color: rgba(160,190,235,.12); }
 .auQuiet { font-size: 15px; color: #e8eef8; margin: 2px 0 4px; }
 .auScore { display: flex; align-items: center; gap: 14px; }
 .auRing { width: 78px; height: 78px; flex: 0 0 78px; }
@@ -588,3 +618,213 @@ html.njWeb #auFull, html.njWeb #auGlobe { padding-top: 6px; }
 #auFull .gfTop .rdB, #auGlobe .gfTop .rdB { white-space: nowrap; flex: 0 0 auto; }
 #auGlobeIn .auGInfo { margin-top: 8px; } #auGlobeIn .auGInfo h3 { margin-top: 6px; }
 #auGlobeIn .auGlobeCard { padding: 0 !important; }
+/* build 64: aurora map, over the aurora page (same buttons and panel as the radar) */
+#auMapGo { margin: 10px 0 2px; }
+#amFull { position: fixed; inset: 0; z-index: 8700; background: #14263f; touch-action: none; }
+#amFull[hidden] { display: none; }
+#amFull .rdGL { position: absolute !important; inset: 0; width: 100%; height: 100%; }
+#amFull .rdBot .rdNote { margin: 0 0 8px; }
+.amBar { height: 7px; border-radius: 4px; margin-top: 2px;
+  background: linear-gradient(90deg, rgba(61,220,132,.25), #3ddc84 12%, #f5dc46 40%, #eb3c32 100%); }
+.amTime { font: 500 12.5px/1.3 Figtree, system-ui, sans-serif; margin-top: 7px; font-variant-numeric: tabular-nums; }
+.amLab { max-width: 170px; padding: 3px 8px; border-radius: 9px; background: rgba(15,26,46,.88); color: #f2c46d;
+  border: 1px solid rgba(242,196,109,.55); font: 600 11px/1.25 Figtree, system-ui, sans-serif; text-align: center; pointer-events: none; }
+
+/* ---- build 57: Credits page (opened from Settings) ---- */
+#crFull { position: fixed; inset: 0; z-index: 8500; background: linear-gradient(#152036, #0b111d 70%); color: #e8eef8; overflow-y: auto;
+  font: 400 14px/1.45 Figtree, system-ui, sans-serif; padding: calc(6px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom)); }
+html.njWeb #crFull { padding-top: 6px; }
+#crFull[hidden] { display: none; }
+#crFull .gfTop { padding: 0 0 8px; }
+#crFull .gfTop .rdB { white-space: nowrap; flex: 0 0 auto; }
+#crFull ul { margin: 0 0 10px; padding-left: 18px; }
+#crFull ul[hidden] { display: none; }
+#crFull li { margin: 0 0 7px; color: rgba(220,230,246,.88); }
+#crFull a { color: #8fd8f0; text-decoration: none; }
+#crFull .crNote { margin: 6px 0 0; font-size: 12px; color: rgba(200,214,236,.65); }
+
+/* ---- build 58: Aviation (Njord Piloten) ---- */
+.avRow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid rgba(160,190,235,.1); }
+.avRow:first-of-type { border-top: 0; padding-top: 2px; }
+.avCat { flex: 0 0 44px; text-align: center; border-radius: 6px; padding: 3px 0; font: 700 11px/1.2 Figtree, system-ui, sans-serif; color: #fff; letter-spacing: .04em; margin-top: 1px; }
+.avMain { flex: 1; min-width: 0; }
+.avId { display: flex; align-items: baseline; font-size: 14px; color: rgba(226,234,246,.8); }
+.avNm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.avId b { color: #fff; font-weight: 700; letter-spacing: .03em; }
+.avDist { flex: 0 0 auto; font-size: 12px; color: rgba(170,190,220,.65); margin-left: 8px; }
+.avLine { font-size: 13px; color: rgba(214,226,244,.85); margin-top: 2px; }
+.avAge { font-size: 11px; color: rgba(170,190,220,.55); margin-top: 1px; }
+.avLeg { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11.5px; color: rgba(200,214,236,.72); margin: 0 4px 10px; }
+.avLeg b { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+#avFull { position: fixed; inset: 0; z-index: 8500; background: linear-gradient(#152036, #0b111d 70%); color: #e8eef8; overflow-y: auto;
+  font: 400 14px/1.4 Figtree, system-ui, sans-serif; padding: calc(6px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom)); }
+html.njWeb #avFull { padding-top: 6px; }
+#avFull[hidden] { display: none; }
+#avFull .gfTop { padding: 0 0 8px; }
+#avFull .gfTitle { white-space: normal; letter-spacing: .06em; text-transform: none; font-size: 12px; line-height: 1.3; }
+#avFull .pc { margin: 0 0 12px; }
+#avFull .gfTop .rdB { white-space: nowrap; flex: 0 0 auto; }
+
+/* ---- build 58: airport detail ---- */
+.avRow[data-id] { cursor: pointer; }
+#aptFull { position: fixed; inset: 0; z-index: 8600; background: linear-gradient(#152036, #0b111d 70%); color: #e8eef8; overflow-y: auto;
+  font: 400 14px/1.4 Figtree, system-ui, sans-serif; padding: calc(6px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom)); }
+html.njWeb #aptFull { padding-top: 6px; }
+#aptFull[hidden] { display: none; }
+#aptFull .gfTop { padding: 0 0 8px; }
+#aptFull .gfTop .rdB { white-space: nowrap; flex: 0 0 auto; }
+#aptFull .gfTitle { white-space: normal; letter-spacing: .06em; text-transform: none; font-size: 12px; line-height: 1.3; }
+#aptFull .pc { margin: 0 0 12px; }
+.aptHead { display: flex; gap: 12px; align-items: center; }
+.aptCat { flex: 0 0 auto; font-size: 13px; padding: 5px 10px; }
+.aptId { font-size: 22px; font-weight: 700; letter-spacing: .04em; color: #fff; }
+.aptName { font-size: 13.5px; color: rgba(214,226,244,.8); }
+.aptKV > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; border-top: 1px solid rgba(160,190,235,.08); }
+.aptKV > div:first-child { border-top: 0; }
+.aptKV span { color: rgba(180,198,226,.7); font-size: 13px; flex: 0 0 auto; }
+.aptKV b { font-weight: 500; text-align: right; font-size: 13.5px; }
+.aptRaw { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(0,0,0,.28); font: 12px/1.45 ui-monospace, "Roboto Mono", Menlo, monospace; color: rgba(214,226,244,.85); word-break: break-word; }
+.aptNote { font-size: 13px; color: rgba(214,226,244,.85); margin-bottom: 10px; padding: 7px 10px; border-radius: 8px; background: rgba(74,140,255,.12); }
+.tafTL { position: relative; margin: 4px 0 6px; }
+.tafRow { position: relative; height: 16px; border-radius: 5px; background: rgba(255,255,255,.06); overflow: hidden; }
+.tafRow i { position: absolute; top: 0; bottom: 0; border-right: 1px solid rgba(11,17,29,.6); }
+.tafTemp { height: 9px; margin-top: 3px; background: transparent; }
+.tafTemp i { border-radius: 3px; opacity: .85; background-image: repeating-linear-gradient(45deg, rgba(0,0,0,.25) 0 3px, transparent 3px 6px) !important; }
+.tafNow { position: absolute; top: -3px; height: 24px; width: 2px; margin-left: -1px; background: #fff; border-radius: 1px; box-shadow: 0 0 3px rgba(0,0,0,.6); }
+.tafTicks { position: relative; height: 16px; margin-top: 3px; font-size: 11px; color: rgba(180,198,226,.7); }
+.tafTicks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.tafList { margin-top: 6px; }
+.tafP { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px solid rgba(160,190,235,.08); font-size: 13px; color: rgba(214,226,244,.85); }
+.tafP b { color: #fff; font-weight: 600; }
+.tafP .avCat { margin-top: 2px; }
+.tafPt { padding-left: 14px; }
+.tafPt .avCat { background-image: repeating-linear-gradient(45deg, rgba(0,0,0,.22) 0 3px, transparent 3px 6px); }
+
+/* ---- build 58: runways ---- */
+.rwSvg { display: block; width: 100%; max-width: 320px; margin: 0 auto 4px; }
+.rwRing { fill: rgba(255,255,255,.015); stroke: rgba(160,190,235,.16); stroke-width: 1; }
+.rwTick { stroke: rgba(160,190,235,.28); stroke-width: 1; }
+.rwSvg text { font-family: Figtree, system-ui, sans-serif; text-anchor: middle; }
+.rwSvg .rwN { fill: rgba(180,198,226,.55); font-size: 9.5px; font-weight: 600; }
+.rwHard { fill: #3c4454; stroke: #a3acbd; stroke-width: .7; stroke-linejoin: round; }
+.rwSoft { stroke-width: .9; stroke-dasharray: 3 2; stroke-linejoin: round; }
+.rwCL { stroke: rgba(255,255,255,.55); stroke-width: .6; stroke-dasharray: 4 3; }
+.rwThr { stroke: rgba(255,255,255,.8); stroke-width: 1.1; }
+.rwSvg .rwNum { fill: rgba(232,238,248,.88); font-size: 9.5px; font-weight: 600; letter-spacing: .02em; }
+.rwSvg .rwFav { fill: #4fd26a; font-weight: 700; }
+.rwWind line { stroke: #7fd3ff; stroke-width: 1.8; stroke-linecap: round; }
+.rwWind path { fill: #7fd3ff; }
+.rwScale line { stroke: rgba(180,198,226,.5); stroke-width: 1; }
+.rwScale text { fill: rgba(180,198,226,.55); font-size: 8.5px; text-anchor: start !important; }
+.rwHint { text-transform: none; letter-spacing: 0; }
+.rwRw { padding: 7px 0; border-top: 1px solid rgba(160,190,235,.08); }
+.rwRw:first-child { border-top: 0; }
+.rwInfo { font-size: 13px; font-weight: 600; color: #fff; margin-bottom: 3px; }
+.rwInfo small { font-weight: 400; color: rgba(180,198,226,.65); }
+.rwEnd { display: flex; gap: 10px; align-items: center; font-size: 13px; color: rgba(214,226,244,.85); padding: 4px 0; }
+.rwEnd b { color: #fff; font-weight: 700; font-size: 14px; }
+.rwEnd span { display: block; }
+.rwEnd em { font-style: normal; color: #3fbf5f; font-weight: 700; font-size: 12px; margin-left: 4px; }
+.rwLa span { color: #f4c56a; }
+.rwLr span { color: #ff8a7e; }
+.rwIco { flex: 0 0 90px; width: 90px; height: 60px; }
+.rwIco text { font: 700 10.5px Figtree, system-ui, sans-serif; }
+.rwLim { margin-top: 8px; font-size: 13px; color: rgba(214,226,244,.85); }
+.rwLim b { display: inline-block; min-width: 38px; text-align: center; color: #fff; }
+.rwLim button { width: 26px; height: 26px; border-radius: 13px; border: 1px solid rgba(160,190,235,.3); background: rgba(255,255,255,.06); color: #fff; font: 600 15px/1 Figtree, system-ui, sans-serif; padding: 0; }
+
+/* ---- build 58: hazards and pilot reports ---- */
+.hzRow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-top: 1px solid rgba(160,190,235,.1); }
+.hzRow:first-of-type { border-top: 0; }
+.hzDot { flex: 0 0 10px; height: 10px; border-radius: 5px; margin-top: 5px; }
+.hzRaw summary { font-size: 12px; color: rgba(127,211,255,.85); cursor: pointer; margin-top: 3px; }
+.hzRaw .aptRaw { margin-top: 5px; white-space: pre-wrap; }
+.prRow { padding: 8px 0 8px 10px; border-top: 1px solid rgba(160,190,235,.1); border-left: 3px solid transparent; }
+.prRow:first-of-type { border-top: 0; }
+.prLa { border-left-color: #f0b23a; }
+.prLr { border-left-color: #e0453a; }
+.prUrg { font-style: normal; font-size: 10.5px; font-weight: 700; color: #fff; background: #e0453a; border-radius: 4px; padding: 1px 5px; margin-left: 4px; }
+.prRawT { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-size: 10.5px; word-break: break-word; }
+.avHz { font-size: 13px; color: #f4c56a; margin: 0 0 6px; }
+
+/* ---- build 60: airport search, info card, map ---- */
+.avFind { margin: 0 0 12px; }
+.avFind input { width: 100%; box-sizing: border-box; padding: 11px 14px; border-radius: 12px; border: 1px solid rgba(160,190,235,.25); background: rgba(255,255,255,.06);
+  color: #fff; font: 15px Figtree, system-ui, sans-serif; outline: none; }
+.avFind input:focus { border-color: rgba(127,211,255,.6); }
+#avRes { margin-top: 6px; }
+#avRes:not(:empty) { background: rgba(14,22,36,.92); border-radius: 12px; padding: 2px 12px; border: 1px solid rgba(160,190,235,.12); }
+.avHit { cursor: pointer; }
+.aptId small { font-size: 13px; font-weight: 600; color: rgba(180,198,226,.7); margin-left: 6px; letter-spacing: .02em; }
+.aptWhere { font-size: 12.5px; color: rgba(180,198,226,.7); }
+.aiTop { font-size: 13px; color: rgba(214,226,244,.85); margin-bottom: 8px; }
+.aiSub { font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: rgba(180,198,226,.6); margin: 10px 0 4px; }
+.aiFreq .aiF { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-top: 1px solid rgba(160,190,235,.08); font-size: 13.5px; }
+.aiFreq .aiF:first-child { border-top: 0; }
+.aiF span { color: rgba(214,226,244,.9); }
+.aiF small { color: rgba(180,198,226,.6); font-size: 11.5px; }
+.aiF b { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; font-weight: 600; color: #fff; letter-spacing: .02em; }
+.aiPcl { font-size: 13px; color: #fff; background: rgba(240,178,58,.13); border-radius: 8px; padding: 7px 10px; margin-bottom: 5px; }
+.aiPcl b { font-family: ui-monospace, "Roboto Mono", Menlo, monospace; }
+.aiTxt { font-size: 13px; color: rgba(214,226,244,.85); padding: 3px 0; }
+.aiKV b { max-width: 62%; }
+.aiRmk { margin-top: 8px; }
+.aiRmk summary { font-size: 13px; color: rgba(127,211,255,.9); cursor: pointer; padding: 4px 0; }
+.aptMapCard { position: relative; }
+.aptMap { height: 280px; border-radius: 10px; overflow: hidden; background: #0b111d; }
+.aptHome { position: absolute; right: 22px; bottom: 22px; z-index: 2; box-shadow: 0 2px 8px rgba(0,0,0,.45); }
+
+/* ---- build 60: taxiways and aprons on the runway diagram ---- */
+.rwApron { fill: rgba(150,170,200,.13); stroke: rgba(150,170,200,.28); stroke-width: .6; stroke-linejoin: round; }
+.rwTwy { fill: none; stroke: #4a5468; stroke-linecap: round; stroke-linejoin: round; }
+.rwTwyL rect { fill: #1d2432; stroke: #e6c24a; stroke-width: .7; }
+.rwSvg .rwTwyL text { fill: #f0cf5a; font-size: 7.5px; font-weight: 700; }
+
+/* build 60: hazard titles and search results wrap instead of being cut off */
+.hzRow .avId, .avHit .avId { align-items: flex-start; white-space: normal; }
+.hzRow .avNm, .avHit .avNm { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.3; }
+.hzRow .avDist, .avHit .avDist { padding-top: 1px; white-space: nowrap; }
+.hzRow .avNm b { font-size: 14.5px; }
+
+/* build 64: wind map (HRRR particles over the radar's map) */
+/* build 64: one map for radar, wind and pressure - the wind's streak canvas
+   sits in the map, under the pin */
+#rdFull .wmCv { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 0; }
+#rdFull .maplibregl-marker { z-index: 1; }
+/* the time: always with minutes, fixed width (fits "Wed 12:30 PM"); tap = back to Now */
+.mpTime { flex: none; min-width: 88px; padding: 4px 0; border: 0; background: none; color: inherit; text-align: center; white-space: nowrap;
+  font: 13px Figtree, system-ui, sans-serif; font-variant-numeric: tabular-nums; cursor: pointer; }
+/* one timeline: the past (radar) tinted, a white tick at Now - a quarter in (MP_NOW in phone.js) */
+.mpTrack { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; }
+.mpTrack input { -webkit-appearance: none; appearance: none; width: 100%; height: 28px; margin: 0; background: transparent; }
+.mpTrack input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, rgba(120,224,242,.5) calc(9px + (100% - 18px)*.25), rgba(255,255,255,.18) calc(9px + (100% - 18px)*.25)); }
+.mpTrack input::-moz-range-track { height: 6px; border-radius: 3px;
+  background: linear-gradient(90deg, rgba(120,224,242,.5) calc(9px + (100% - 18px)*.25), rgba(255,255,255,.18) calc(9px + (100% - 18px)*.25)); }
+.mpTrack input::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border-radius: 50%;
+  background: #78e0f2; border: 2px solid #0f1a2e; position: relative; z-index: 2; }
+.mpTrack input::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%; background: #78e0f2; border: 2px solid #0f1a2e; }
+.mpNow { position: absolute; top: 50%; left: calc(9px + (100% - 18px)*.25); width: 2px; height: 14px; margin: -7px 0 0 -1px;
+  border-radius: 1px; background: #fff; pointer-events: none; }
+/* the layer rows at the top of the gear menu */
+.rdLay > div.mpLy { align-items: center; }
+.mpLy > span { display: flex; flex-direction: column; gap: 2px; }
+.mpLy small { white-space: normal; }
+.mpLy.fix .njTog { opacity: .45; }                 /* the last layer on can't be turned off */
+.wmHere { font: 600 13.5px/1.3 Figtree, system-ui, sans-serif; margin: 0 0 8px; }
+.wmHere:empty { display: none; }
+.wmLeg { margin-top: 2px; }
+.wmBar { height: 6px; border-radius: 3px; }
+.wmTicks { position: relative; height: 14px; font-size: 10px; color: #8aa3b8; margin-top: 2px; }
+.wmTicks span { position: absolute; top: 0; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+.wmTicks span:first-child { transform: none; }
+.wmTicks .u { right: 0; left: auto !important; transform: none; }
+.pcWind { cursor: pointer; }
+
+/* build 64: pull to refresh */
+#phPull { position: fixed; left: 50%; top: calc(8px + env(safe-area-inset-top)); z-index: 9; width: 40px; height: 40px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; background: rgba(20,27,41,.92); color: #9fb3cc;
+  box-shadow: 0 2px 10px rgba(0,0,0,.35); opacity: 0; transform: translate(-50%, 0); pointer-events: none; transition: opacity .15s; }
+#phPull.ready, #phPull.spin { color: #7fd0ff; }
+#phPull.spin svg { animation: phSpin .8s linear infinite; }
+@keyframes phSpin { to { transform: rotate(360deg); } }

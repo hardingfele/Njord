@@ -146,6 +146,7 @@ function render(force){
   const p = zonedParts(new Date(), PLACE.tz);
   const hs = [PLACE.lat, PLACE.lng, p.hour, p.minute, wxGen, WX_STATE, WX_SRC, NWS_STATE, navigator.onLine, CONFIG.units, CONFIG.clock, phRefreshing, WX_FETCHED,
               SCENE && SCENE.cls && SCENE.cls.label, ALERTS.map(a => a.id).join(",")].join("|");
+  try { noticeLoad(); } catch(e){}      // build 64: at launch and after a forecast refresh (10-minute floor)
   if(force || hs !== heroSig){ heroSig = hs; renderHero(); }
   /* sun/moon arcs and the aurora note move on their own, slower clock */
   const ss = [PLACE.lat, PLACE.lng, p.hour, Math.floor(p.minute/10), CONFIG.clock, typeof AUR === "object" && AUR ? AUR.kpAt + "/" + AUR.ovAt : ""].join("|");
@@ -352,10 +353,68 @@ function srcNotice(){
   } else if(!FREE && WX && WX_SRC === "om" && usPlace(PLACE) && /^failed/.test(NWS_STATE)){
     /* build 51: NOAA is Njord's forecast in the US; Open-Meteo stands in when it's down */
     t = "NOAA's forecast is unavailable right now, so this is from Njord's backup forecast source. Njord keeps checking.";
+  } else if(!FREE && WX && WX_SRC === "om" && !usPlace(PLACE) && /^failed/.test(MET_STATE)){
+    /* build 62: MET Norway is Njord's forecast outside the US; Open-Meteo stands in */
+    t = "MET Norway's forecast is unavailable right now, so this is from Njord's backup forecast source. Njord keeps checking.";
   } else if(!FREE && WX && WX_SRC === "nws" && !usPlace(PLACE)){
     t = "Our main forecast source is unavailable right now, so this is NOAA's forecast. Njord keeps checking.";
   }
   return t ? '<div class="srcNote" role="status">' + esc(t) + '</div>' : "";
+}
+/* ---- service notice (build 64) ---------------------------------------------
+   A short note Aaran can post to every app without a new build (planned
+   maintenance, an outage on our side): notice.json in the public GitHub repo,
+   read through the Njord relay. Checked at launch and again when the forecast
+   refreshes, at most every 10 minutes. Plain text only; anything missing,
+   expired, for another tier/region, dismissed or unreadable shows nothing.
+     { "id": "2026-12-01a", "text": "...", "level": "info" | "warn",
+       "until": "2026-12-02T18:00:00Z", "who": ["all"], "dismissable": true }
+   who: "all", or any of gratis / sylv / piloten (tier) and us / intl (where the
+   place is). A notice naming tiers shows on those tiers; one naming regions
+   shows in those regions; naming both means both must match. */
+const NOTICE_URL = "https://njord-met.aaran-74b.workers.dev/notice";
+const NOTICE_GONE = "weather.noticeGone";      // the id the × last closed
+const NT = { at: 0, gen: -1, busy: false, n: null };
+function noticeTier(){
+  const q = /[?&]tier=(gratis|sylv|piloten)\b/.exec(location.search);
+  if(q) return q[1];
+  try { const NA = window.NjordAndroid; if(NA && NA.tier){ const t = String(NA.tier()); if(/^(gratis|sylv|piloten)$/.test(t)) return t; } } catch(e){}
+  return FREE ? "gratis" : "sylv";
+}
+/* the notice as the app will show it, or null */
+function noticeOk(j){
+  if(!j || typeof j !== "object" || Array.isArray(j)) return null;
+  const id = typeof j.id === "string" ? j.id.trim() : "", text = typeof j.text === "string" ? j.text.trim() : "";
+  if(!id || !text) return null;
+  let until = 0;
+  if(j.until != null && j.until !== ""){ until = Date.parse(j.until); if(!isFinite(until)) return null; }  // a typo'd date shows nothing rather than never ending
+  const who = (Array.isArray(j.who) ? j.who : j.who == null ? ["all"] : [j.who]).map(w => String(w).toLowerCase().trim());
+  return { id, text: text.slice(0, 400), warn: j.level === "warn", until, who, close: j.dismissable !== false };
+}
+function noticeFor(n){
+  if(!n || (n.until && Date.now() >= n.until) || (n.close && STORE.get(NOTICE_GONE) === n.id)) return false;
+  if(!n.who.length || n.who.includes("all")) return true;
+  const tiers = n.who.filter(w => /^(gratis|sylv|piloten)$/.test(w)), regs = n.who.filter(w => w === "us" || w === "intl");
+  if(!tiers.length && !regs.length) return false;          // only tags this build doesn't know
+  let us = false; try { us = !!(PLACE && usPlace(PLACE)); } catch(e){}
+  return (!tiers.length || tiers.includes(noticeTier())) && (!regs.length || regs.includes(us ? "us" : "intl"));
+}
+function noticeLoad(){
+  if(NT.busy || (NT.at && (wxGen === NT.gen || Date.now() - NT.at < 10*60e3))) return;
+  NT.busy = true; NT.gen = wxGen;
+  const c = typeof AbortController === "function" ? new AbortController() : null;
+  const t = setTimeout(() => { try { c && c.abort(); } catch(e){} }, 10000);
+  fetch(NOTICE_URL, c ? { signal: c.signal } : {})
+    .then(r => r.ok ? r.json() : null)
+    .then(j => { NT.n = noticeOk(j); }, () => { NT.n = null; })      // a failed check clears any notice
+    .finally(() => { clearTimeout(t); NT.at = Date.now(); NT.busy = false; heroSig = ""; });
+}
+function noticeHTML(){
+  const n = NT.n;
+  if(!noticeFor(n)) return "";
+  return '<div class="njNotice' + (n.warn ? " warn" : "") + '" role="status"><span class="njNi" aria-hidden="true">' + (n.warn ? "!" : "i") + '</span>' +
+    '<span class="njNt">' + esc(n.text) + '</span>' +
+    (n.close ? '<button class="njNx" id="phNoticeX" aria-label="Close this notice">&times;</button>' : '') + '</div>';
 }
 function phRefresh(){
   if(FREE || phRefreshing) return;
@@ -371,12 +430,31 @@ function phRefresh(){
     if(WX_FETCHED !== before || Date.now() - t0 > 20000){ clearInterval(phRefreshT); phRefreshing = false; render(true); }
   }, 250);
 }
+/* build 64: the pin by the place name is a button - filled on My location,
+   an outline elsewhere; a tap finds the phone again (and goes back to My
+   location from another place). It pulses while it looks. */
+let phLocating = false;
+function heroPin(){
+  const on = isHere(PLACE);
+  if(!APP || !navigator.geolocation) return on ? '<span class="hpin"><svg viewBox="0 0 24 24" width="0.8em" height="0.8em" fill="currentColor"><path d="M12 22s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/><circle cx="12" cy="10" r="2.6" fill="#0b1630"/></svg></span>' : '';
+  return '<button class="hpin hpinB' + (on ? '' : ' off') + (phLocating ? ' busy' : '') + '" id="phPin" aria-label="' + (on ? 'Update my location' : 'Go to my location') + '">' +
+    '<svg viewBox="0 0 24 24" width="0.8em" height="0.8em" fill="' + (on ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="' + (on ? '0' : '2.2') + '"><path d="M12 22s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/>' +
+    (on ? '<circle cx="12" cy="10" r="2.6" fill="#0b1630"/>' : '<circle cx="12" cy="10" r="2.4"/>') + '</svg></button>';
+}
+function phLocate(){
+  if(phLocating) return;
+  phLocating = true; render(true);
+  const done = () => { if(!phLocating) return; phLocating = false; render(true); };
+  setTimeout(done, 12000);
+  const h = here();
+  if(h && !samePlace(h, PLACE)) goPlace(h);
+  locateHere(true, done);
+}
 function renderHero(){
   const p = zonedParts(new Date(), PLACE.tz);
   const nm = placeName(PLACE);
   let h = '<div class="hti">' + esc(fmtTime(p.hour*60 + p.minute)) + '</div>' +
-          '<div class="hn' + (nm.length > 22 ? ' xl' : nm.length > 14 ? ' l' : '') + '">' + (isHere(PLACE) ? '<span class="hpin" title="My location">' +
-          '<svg viewBox="0 0 24 24" width="0.62em" height="0.62em" fill="currentColor"><path d="M12 22s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z"/><circle cx="12" cy="10" r="2.6" fill="#0b1630"/></svg></span>' : '') + esc(nm) + '</div>';
+          '<div class="hn' + (nm.length > 22 ? ' xl' : nm.length > 14 ? ' l' : '') + '">' + heroPin() + esc(nm) + '</div>' + noticeHTML();
   if(!WX){
     h += '<div class="hc" style="margin-top:14px">' + (WX_STATE === "offline" ? "Weather unavailable — retrying shortly" : "Loading weather…") + '</div>' +
          (WX_STATE === "offline" ? srcNotice() : "");
@@ -576,17 +654,52 @@ function liqWords(t, what){
   if(t < 0.1) return "under a tenth of an inch of " + what;
   return "about " + (Math.round(t*20)/20).toFixed(2).replace(/0$/, "") + "″ of " + what;
 }
+/* ---- chance-of-precipitation words (build 61) -------------------------------
+   One scale for every source - NOAA, Open-Meteo, MET Norway - on NOAA's terms
+   (Aaran, Dec 1 2026): 10-20% isolated, 30-50% chance, 60-70% likely, 80%+
+   no qualifier ("Snow tonight."). No percentage at all: no qualifier either,
+   rather than guessing "likely". Percentages round to tens, as NOAA's do. */
+function popTier(p){
+  if(p == null) return "plain";
+  const r = Math.round(p/10)*10;
+  return r < 10 ? "none" : r <= 20 ? "isolated" : r <= 50 ? "chance" : r <= 70 ? "likely" : "plain";
+}
+function popPhrase(tier, what, rest){
+  const bare = what.replace(/^a /, "");
+  if(tier === "isolated") return "Isolated " + bare + rest;
+  if(tier === "chance") return "A chance of " + what + rest;
+  if(tier === "likely") return cap(bare) + " likely" + rest;
+  return cap(bare) + rest;
+}
+/* the highest chance over a run of hours: the hours' own, and any source
+   period (NOAA's 12-hour day/night) that overlaps them. null if none. */
+function spanPop(list){
+  const pops = list.map(h => h.pop).filter(v => v != null);
+  let p = pops.length ? Math.max(...pops) : null;
+  const per = WX && WX.periods;
+  if(per && per.length && list.length){
+    const a = String(list[0].time).slice(0, 16), b = String(list[list.length - 1].time).slice(0, 16);
+    for(const q of per) if(q.pop != null && q.start <= b && q.end > a) p = Math.max(p || 0, q.pop);
+  }
+  return p;
+}
+/* dry hours but a real chance: what might fall, and the hour it's likeliest */
+function dryChance(list){
+  const top = list.reduce((a, h) => (h.pop || 0) > (a.pop || 0) ? h : a, list[0]);
+  const w = wmo(top.code).precip;
+  const cold = CONFIG.units === "metric" ? top.temp <= 1 : top.temp <= 34;
+  return { top, what: w === "snow" || (!w && cold) ? "snow" : "showers" };
+}
 function summary24(win){
   if(!win.length) return "";
   const hrOf = h => +String(h.time).slice(11, 13);
   const at = h => shortTime(hrOf(h)*60).replace(" ", "\u00a0");   // keep "11 AM" on one line
   const wet = win.filter(sumWet);
-  const maxPop = Math.max(0, ...win.map(h => h.pop || 0));
+  const maxPop = spanPop(win), tier = popTier(maxPop);
   if(!wet.length){
-    if(maxPop >= 20){
-      const top = win.reduce((a, h) => (h.pop || 0) > (a.pop || 0) ? h : a, win[0]);
-      const k = wmo(top.code).precip === "snow" ? "snow" : "showers";
-      return "Mostly dry, with a slight chance of " + k + " around " + at(top) + ".";
+    if(maxPop != null && tier !== "none"){
+      const { top, what } = dryChance(win);
+      return "Mostly dry, with " + (tier === "isolated" ? "isolated " : "a chance of ") + what + " around " + at(top) + ".";
     }
     return "No precipitation expected in the next 24 hours.";
   }
@@ -602,7 +715,7 @@ function summary24(win){
   const first = wet[0], last = wet[wet.length - 1];
   const startsNow = first === win[0] || first === win[1];
   const runsOut = last === win[win.length - 1] || last === win[win.length - 2];
-  const c = maxPop >= 70 || maxPop === 0 ? " likely" : maxPop >= 40 ? " possible" : null;
+  const wetTier = tier === "none" || tier === "isolated" ? "chance" : tier;   // wet hours are 30%+
   const span = startsNow ? (runsOut ? " through the next 24 hours" : " until about " + at(last))
                          : (runsOut ? " from about " + at(first) + " on" : " from about " + at(first) + " to " + at(last));
   let s;
@@ -615,8 +728,7 @@ function summary24(win){
         ", changing to " + kindWord(b.k, b.hrs) + " around " + at(turn) + ".";
   } else {
     const k = kinds[0];
-    s = c ? cap(kindWord(k.k, k.hrs)) + c + span + "."
-          : "A chance of " + kindWord(k.k, k.hrs) + span + ".";
+    s = popPhrase(wetTier, kindWord(k.k, k.hrs), span) + ".";
   }
   /* totals */
   let rainT = 0, iceT = 0, snowT = 0, have = false;
@@ -670,7 +782,6 @@ function when(wet){
   if(first >= 12) return "from the afternoon on";
   return "from " + part(first) + " into " + part(last);
 }
-function chance(pop){ return pop == null ? " likely" : pop >= 70 ? " likely" : pop >= 40 ? " possible" : null; }
 function amountWords(d, kind){
   if(d.amt == null || d.amt <= 0 || kind === "snow") return "";
   if(CONFIG.units === "imperial"){
@@ -709,22 +820,26 @@ function partSky(list, night){
   const wet = list.filter(wetHour);
   if(wet.length){
     const code = wet.reduce((a, h) => CODE_RANK(h.code) > CODE_RANK(a) ? h.code : a, wet[0].code);
-    const pops = list.map(h => h.pop).filter(v => v != null);
-    const c = chance(pops.length ? Math.max(...pops) : null);
+    const t = popTier(spanPop(list));
     const w = night ? nightWhen(wet, list.length) : when(wet);
-    let s = c ? cap(precipWords(code)) + c + " " + w + "."
-              : "A slight chance of " + precipWords(code) + " " + w + ".";
+    let s = popPhrase(t === "none" || t === "isolated" ? "chance" : t, precipWords(code), " " + w) + ".";
     const dry = list.filter(h => !wetHour(h));
     if(dry.length >= 4 && wet.length < list.length*0.8) s += " Otherwise " + skyWord(dry, night) + ".";
     return s;
   }
+  /* no wet hours, but a 10-50% chance for the part (often NOAA's 12-hour
+     number, which runs above any single hour's) still gets said */
+  let maybe = "";
+  const sp = spanPop(list), st = popTier(sp);
+  if(list.length && sp != null && (st === "isolated" || st === "chance"))
+    maybe = " " + popPhrase(st, dryChance(list).what, "") + ".";
   const fog = list.filter(h => h.code === 45 || h.code === 48);
   if(fog.length >= 3){
     const rest = list.filter(h => h.code !== 45 && h.code !== 48);
     return (fog.some(h => h.code === 48) ? "Freezing fog" : "Fog") +
-           (rest.length >= 3 ? (night ? ", otherwise " : ", then ") + skyWord(rest, night) : "") + ".";
+           (rest.length >= 3 ? (night ? ", otherwise " : ", then ") + skyWord(rest, night) : "") + "." + maybe;
   }
-  return cap(skyWord(list, night)) + ".";
+  return cap(skyWord(list, night)) + "." + maybe;
 }
 /* wind, chance and amount for one part, from its hours */
 function partExtras(list, fallback){
@@ -733,9 +848,9 @@ function partExtras(list, fallback){
   const gusts = list.map(h => h.gust).filter(v => v != null);
   const pd = top ? { wind: top.wind, dir: top.dir, gust: gusts.length ? Math.max(...gusts) : null } : fallback;
   let s = windWords(list, pd);
-  const pops = list.map(h => h.pop).filter(v => v != null);
-  const pop = pops.length ? Math.max(...pops) : fallback.pop;
-  if(pop != null && pop >= 20){
+  const sp = spanPop(list);
+  const pop = sp != null ? sp : fallback.pop;
+  if(pop != null && popTier(pop) !== "none"){
     s += " Chance of precipitation " + Math.round(pop) + "%.";
     const amts = list.map(h => h.amt).filter(v => v != null);
     const wet = list.filter(wetHour);
@@ -872,11 +987,13 @@ function renderDetails(){
   html.push(card("Feels like", WX.feels + deg, "Actual " + WX.temp + deg));
   const dp = dewPoint(WX.temp, WX.humid);
   html.push(card("Humidity", (WX.humid != null ? WX.humid + "%" : "&ndash;"), dp != null ? "Dew point " + dp + deg : ""));
-  if(WX.wind == null || WX.wind < 1) html.push(card("Wind", "Calm", ""));
+  /* build 64: the Wind card opens the wind map (its "Map" link, or a tap anywhere on it) */
+  const wmLink = ' <a class="jump">Map &rsaquo;</a>';
+  if(WX.wind == null || WX.wind < 1) html.push(card("Wind" + wmLink, "Calm", "").replace('class="pc"', 'class="pc pcWind"'));
   else {
-    html.push(card("Wind", WX.wind + ' <span style="font-size:15px">' + spdUnit() + "</span>" + windArrowHTML(WX.dir, 18),
+    html.push(card("Wind" + wmLink, WX.wind + ' <span style="font-size:15px">' + spdUnit() + "</span>" + windArrowHTML(WX.dir, 18),
       esc(windDesc(WX.wind)) + (WX.dir != null ? ", from the " + esc(compassWords(WX.dir)) : "") +
-      (isGusty(WX.wind, WX.gust) ? "<br>Gusts to " + WX.gust + " " + spdUnit() : "")));
+      (isGusty(WX.wind, WX.gust) ? "<br>Gusts to " + WX.gust + " " + spdUnit() : "")).replace('class="pc"', 'class="pc pcWind"'));
   }
   const d0 = WX.days && WX.days[0];
   if(d0){
@@ -900,7 +1017,8 @@ function renderDetails(){
       if(d <= -3) trend += "<br>Unsettled weather likely";
       else if(d >= 3) trend += "<br>Often clearing behind a storm";
     }
-    html.push('<section class="pc"><h3>Pressure</h3><div class="big">' + val + '</div>' + pressSpark(pv.hist) +
+    /* build 64: like the Wind card, it opens the map - with the pressure layer on */
+    html.push('<section class="pc pcPress"><h3>Pressure <a class="jump">Map &rsaquo;</a></h3><div class="big">' + val + '</div>' + pressSpark(pv.hist) +
               '<div class="sub">' + (trend || "No 3-hour change reported") + '</div></section>');
   }
   if(CONFIG.cardVis && pv && pv.visM != null){
@@ -1606,6 +1724,11 @@ function renderAurora(){
   if(!s){ el.innerHTML = ""; return; }
   auLoadSW();
   const v = auVerdict(s);
+  /* build 64: where even the strongest storm (Kp 9) would leave the aurora
+     below the horizon - San Diego, Phoenix, Atlanta - the daily "Unlikely"
+     card is noise, so it isn't shown (Aaran, Dec 1). A real storm forecast
+     that does reach the place still brings the full card. */
+  if(!v && kpMargin(9, s.ml) < 0){ el.innerHTML = ""; return; }
   if(!v){
     const nx = auNextChance();
     el.innerHTML = '<section class="pc auCard quiet" data-au="1"><h3>Aurora tonight <span class="tapHint">details ›</span></h3>' +
@@ -1697,22 +1820,29 @@ function auDraw(){
   /* build 54: where's the aurora now sits at the bottom of this page */
   h += '<section class="pc" id="auGlobeIn"><h3>Where’s the aurora now <span class="tapHint auGT"></span></h3>' +
        '<div class="auHemi"><button data-h="n">Northern lights</button><button data-h="s">Southern lights</button></div>' +
-       '<div class="auGBody"><div class="sub" style="padding:14px 0">Loading the map…</div></div></section>' +
+       '<div class="auGBody"><div class="sub" style="padding:14px 0">Loading the map…</div></div>' +
+       /* build 64: the same oval on a real map, to see which towns are under it */
+       '<button class="rdB auGo" id="auMapGo">Aurora map ›</button></section>' +
        '<div class="sub auFine">Chance combines NOAA’s Kp forecast and OVATION model, the live solar wind, darkness, the moon and the cloud forecast. Aurora alerts are coming in Njord Sylv.</div>';
   el.querySelector(".auBody").innerHTML = h;
   $("auGlobeIn").querySelector(".auHemi").onclick = e => { const b = e.target.closest("[data-h]"); if(b){ AU.hemi = b.dataset.h; auGlobeDraw(); } };
+  $("auMapGo").onclick = () => amOpen();
   auGlobeLoad();
 }
 
 /* ---- where's the aurora now: globe from above the pole ----
    Coastlines: Natural Earth 1:110m land (public domain), shipped as land.json.
    Aurora: NOAA OVATION grid (both hemispheres). Night side from the sun's position. */
+/* build 64: the whole OVATION grid, shared by the globe and the aurora map
+   (the scene's loader keeps only the best spot in sight from the place) */
+function auGrid(){
+  return AU.grid && Date.now() - AU.gridAt < 20*60e3 ? Promise.resolve(AU.grid)
+    : cachedJSON(SWPC + "json/ovation_aurora_latest.json", 20*60e3).then(j => { AU.grid = j; AU.gridAt = Date.now(); return j; });
+}
 function auGlobeLoad(){
   if(!AU.hemi) AU.hemi = PLACE.lat >= 0 ? "n" : "s";
   const land = AU.land ? Promise.resolve(AU.land) : fetch("land.json").then(r => r.json()).then(j => (AU.land = j));
-  const grid = AU.grid && Date.now() - AU.gridAt < 20*60e3 ? Promise.resolve(AU.grid)
-    : cachedJSON(SWPC + "json/ovation_aurora_latest.json", 20*60e3).then(j => { AU.grid = j; AU.gridAt = Date.now(); return j; });
-  Promise.all([land, grid.catch(() => null)]).then(() => auGlobeDraw()).catch(() => {
+  Promise.all([land, auGrid().catch(() => null)]).then(() => auGlobeDraw()).catch(() => {
     const b = $("auGlobeIn"); if(b) b.querySelector(".auGBody").innerHTML = '<div class="sub">Couldn’t load the map right now.</div>';
   });
 }
@@ -1811,8 +1941,207 @@ function auGlobeDraw(){
     (vl ? '<span><b style="background:#f2c46d"></b>View line</span>' : '') + '</div></div><div class="auGInfo">' + info + '</div>';
 }
 
+/* ---- build 64: aurora map ----
+   "Where's the aurora now" on the radar's MapLibre basemap: the OVATION grid
+   drawn into one picture (Web Mercator rows, so it lines up with the map;
+   one image is far lighter on a phone than 65,000 GeoJSON cells), the
+   place's pin, and the line where the aurora for the Kp now is seen low on
+   the horizon. Opened from the aurora page ("Aurora map ›"). */
+const AM = { el: null, map: null, pin: null, lab: null, styled: false, base: true, lng0: null, img: null, imgOf: null, land: null };
+const AM_LAT = 85;                      // the map's square world ends at ~85.05
+/* probability -> colour: clear below 4%, then green, yellow, red */
+const AM_LUT = (() => {
+  const st = [[4, 61, 220, 132], [30, 245, 220, 70], [70, 235, 60, 50]], out = new Uint8ClampedArray(101*4);
+  for(let v = 0; v <= 100; v++){
+    let k = 0; while(k < st.length - 2 && v > st[k + 1][0]) k++;
+    const a = st[k], b = st[k + 1], f = clamp((v - a[0])/(b[0] - a[0]), 0, 1);
+    for(let c = 1; c < 4; c++) out[v*4 + c - 1] = a[c] + (b[c] - a[c])*f;
+    out[v*4 + 3] = v < 4 ? 0 : 255*clamp((v - 4)/24*0.78, 0, 0.78);   // fades in from nothing: no hard edge
+  }
+  return out;
+})();
+/* the picture spans lng0-180 .. lng0+180, so the place's side of the world
+   is never cut at the 180th meridian (an image source isn't repeated) */
+function amImage(j, lng0){
+  const pts = j && j.coordinates;
+  if(!Array.isArray(pts) || !pts.length) return null;
+  const G = new Float32Array(360*181);
+  for(const c of pts){
+    let lo = Math.round(c[0]) % 360; if(lo < 0) lo += 360;
+    const la = Math.round(c[1]) + 90;
+    if(la >= 0 && la <= 180 && isFinite(c[2])) G[la*360 + lo] = c[2];
+  }
+  const W = 720, R = Math.PI/180, yM = Math.log(Math.tan(Math.PI/4 + AM_LAT*R/2)), H = Math.round(W*yM/Math.PI);
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const cx = cv.getContext("2d"), id = cx.createImageData(W, H), px = id.data;
+  for(let r = 0; r < H; r++){
+    const lat = (2*Math.atan(Math.exp(yM - (r + 0.5)/H*2*yM)) - Math.PI/2)/R;
+    if(Math.abs(lat) < 30) continue;                 // OVATION is empty there
+    const fy = lat + 90, y0 = Math.min(179, Math.floor(fy)), ty = fy - y0;
+    for(let x = 0; x < W; x++){
+      let fx = (lng0 - 180 + (x + 0.5)/W*360) % 360; if(fx < 0) fx += 360;
+      const x0 = Math.floor(fx) % 360, x1 = (x0 + 1) % 360, tx = fx - Math.floor(fx);
+      const v = (G[y0*360 + x0]*(1 - tx) + G[y0*360 + x1]*tx)*(1 - ty) + (G[(y0 + 1)*360 + x0]*(1 - tx) + G[(y0 + 1)*360 + x1]*tx)*ty;
+      if(v < 4) continue;
+      const k = Math.min(100, Math.round(v))*4, o = (r*W + x)*4;
+      px[o] = AM_LUT[k]; px[o + 1] = AM_LUT[k + 1]; px[o + 2] = AM_LUT[k + 2]; px[o + 3] = AM_LUT[k + 3];
+    }
+  }
+  cx.putImageData(id, 0, 0);
+  return { url: cv.toDataURL("image/png"), coords: [[lng0 - 180, AM_LAT], [lng0 + 180, AM_LAT], [lng0 + 180, -AM_LAT], [lng0 - 180, -AM_LAT]] };
+}
+/* the view line: for each longitude, the latitude whose magnetic latitude
+   is horizonEdge(kp) (same search as the globe's), in the place's hemisphere */
+function amViewLine(kp, sgn, lng0){
+  const edge = horizonEdge(kp), lines = []; let cur = null;
+  for(let lo = lng0 - 180; lo <= lng0 + 180; lo += 2){
+    let a = 10, b = 89;
+    if(Math.abs(magLat(sgn*b, lo)) < edge || Math.abs(magLat(sgn*a, lo)) > edge){ cur = null; continue; }
+    for(let it = 0; it < 22; it++){ const m = (a + b)/2; if(Math.abs(magLat(sgn*m, lo)) < edge) a = m; else b = m; }
+    if(!cur){ cur = []; lines.push(cur); }
+    cur.push([lo, sgn*a]);
+  }
+  return lines.filter(l => l.length > 1);
+}
+/* no basemap (offline, or the tile server down): a plain dark map with the
+   land outlines the globe already ships, so the aurora still has a place */
+function amPlainStyle(){
+  const polys = (AM.land || []).map(r => { const c = []; for(let i = 0; i < r.length; i += 2) c.push([r[i], r[i + 1]]); return [c]; });
+  return { version: 8, sources: { land: { type: "geojson", data: { type: "Feature", properties: {}, geometry: { type: "MultiPolygon", coordinates: polys } } } },
+    layers: [{ id: "bg", type: "background", paint: { "background-color": "#14263f" } },
+             { id: "land", type: "fill", source: "land", paint: { "fill-color": "#33496a", "fill-outline-color": "#5c7698" } }] };
+}
+function amOpen(){
+  if(!PLACE) return;
+  rdLib().then(ok => {
+    if(!ok){ njNote("The map couldn’t be loaded right now."); return; }
+    amOpen2();
+  });
+}
+function amOpen2(){
+  if(!AM.el){
+    const el = AM.el = document.createElement("div"); el.id = "amFull"; el.hidden = true;
+    el.innerHTML = '<div class="rdGL" id="amMap"></div>' +
+      '<div class="rdTop"><button class="rdB" id="amBack">‹ Aurora</button></div>' +
+      '<div class="rdZoom"><button class="rdB" data-z="1">+</button><button class="rdB" data-z="-1">−</button><button class="rdB" data-z="0" aria-label="Back to the place">◎</button></div>' +
+      '<div class="rdBot"><div class="rdNote" id="amNote" hidden></div><div class="amBar"></div>' +
+      '<div class="rdLk"><span>4%</span><span>30%</span><span>70%+ chance overhead</span></div>' +
+      '<div class="amTime" id="amTime"></div><div class="rdAttr">Aurora: NOAA SWPC (OVATION) · Map: OpenFreeMap, © OpenStreetMap</div></div>';
+    document.body.appendChild(el);
+    $("amBack").onclick = amClose;
+    el.querySelector(".rdZoom").onclick = e => {
+      const b = e.target.closest("[data-z]"); if(!b || !AM.map) return;
+      const d = +b.dataset.z;
+      if(d === 0) amFit(true); else d > 0 ? AM.map.zoomIn() : AM.map.zoomOut();
+    };
+  }
+  AM.el.hidden = false;
+  AM.lng0 = Math.round(PLACE.lng);
+  const c = [PLACE.lng, PLACE.lat];
+  if(!AM.map){
+    AM.styled = false; AM.base = true;
+    AM.map = new maplibregl.Map({ container: "amMap", style: rdStyleUrl(rdStyle()), center: c, zoom: 1.5, minZoom: 0.5, maxZoom: 9,
+      attributionControl: false, fadeDuration: 0, dragRotate: false, pitchWithRotate: false });
+    AM.map.touchZoomRotate.disableRotation();
+    AM.pin = new maplibregl.Marker({ color: "#4fa3b5" }).setLngLat(c).addTo(AM.map);
+    AM.map.on("style.load", () => { AM.styled = true; if(AM.base) rdText(AM.map, RD.TEXT); amLayers(); });
+    /* the basemap's style didn't come (or came broken): fall back to the plain map */
+    const plain = () => {
+      if(AM.styled || !AM.base) return;
+      AM.base = false;
+      const land = AM.land ? Promise.resolve() : fetch("land.json").then(r => r.json()).then(j => { AM.land = j; }).catch(() => {});
+      land.then(() => AM.map.setStyle(amPlainStyle()));
+    };
+    AM.map.on("error", () => { if(!AM.styled) plain(); });
+    setTimeout(plain, 8000);
+  } else {
+    AM.map.resize(); AM.pin.setLngLat(c);
+    if(AM.styled) amLayers();
+  }
+  amFit(false);
+  amData();
+}
+/* centred on the place's longitude, out to the nearer pole's oval */
+function amFit(ease){
+  const m = AM.map; if(!m) return;
+  const north = PLACE.lat >= 0, kp = kpAt(Date.now()), ln = PLACE.lng;
+  const line = amViewLine(kp != null ? kp : 3, north ? 1 : -1, AM.lng0);
+  let edge = north ? 60 : -60;
+  for(const l of line) for(const p of l) if(Math.abs(p[0] - ln) <= 2) edge = p[1];
+  const lo = north ? Math.min(PLACE.lat, edge) - 5 : -78, hi = north ? 78 : Math.max(PLACE.lat, edge) + 5;
+  /* build 64: worked out directly (Web Mercator) rather than fitBounds, so a
+     tall phone screen is filled with the oval and not with the tropics */
+  const W = m.getContainer().clientWidth || 400, Hh = (m.getContainer().clientHeight || 800) - 70 - 150;
+  const y = la => Math.log(Math.tan(Math.PI/4 + clamp(la, -AM_LAT, AM_LAT)*Math.PI/360));
+  const y0 = y(lo), y1 = y(hi), span = Math.abs(y1 - y0);
+  const zW = Math.log2(W*360/(512*70)), zH = Math.log2(Hh*2*Math.PI/(512*span));
+  const zoom = clamp(Math.min(zW, zH), 0.5, 6), ym = (y0 + y1)/2;
+  /* the middle of the free space sits 40 px above the screen's middle (top bar 70, panel 150) */
+  const yc = ym - 40/(512*Math.pow(2, zoom))*2*Math.PI;
+  const cam = { center: [ln, (2*Math.atan(Math.exp(yc)) - Math.PI/2)*180/Math.PI], zoom };
+  ease ? m.easeTo(cam) : m.jumpTo(cam);
+}
+function amData(){
+  AM.loading = true; amLayers();
+  auGrid().catch(() => null).then(() => { AM.loading = false; amLayers(); });
+}
+/* times, and a plain note for whatever is missing */
+function amText(){
+  const j = AU.grid, kp = kpAt(Date.now()), n = $("amNote");
+  const ob = j && Date.parse(j["Observation Time"] || ""), ft = j && Date.parse(j["Forecast Time"] || "");
+  $("amTime").textContent = (isFinite(ob) ? "Observed " + auHr(ob) : "") + (isFinite(ft) ? (isFinite(ob) ? " · " : "") + "aurora for " + auHr(ft) : "");
+  const miss = [];
+  if(!j) miss.push(AM.loading ? "Loading NOAA’s aurora model…" : "NOAA’s aurora model couldn’t be loaded right now.");
+  else if(!AM.img && AM.styled) miss.push("NOAA’s aurora model came without a usable grid.");
+  else if(isFinite(ft) && Date.now() - ft > 3*3600e3) miss.push("NOAA’s newest aurora model is over 3 hours old.");
+  if(kp == null && !AM.loading) miss.push("No Kp forecast, so no view line.");
+  n.textContent = miss.join(" "); n.hidden = !miss.length;
+}
+/* the overlay, view line and its label; again after every style change */
+function amLayers(){
+  if(!AM.el || AM.el.hidden) return;
+  const m = AM.map; if(!m || !AM.styled){ amText(); return; }
+  const j = AU.grid, lng0 = AM.lng0, north = PLACE.lat >= 0;
+  if(j && (!AM.img || AM.imgOf !== j || AM.img.lng0 !== lng0)){
+    try { AM.img = amImage(j, lng0); if(AM.img) AM.img.lng0 = lng0; } catch(e){ AM.img = null; }
+    AM.imgOf = j;
+  }
+  const lab = (m.getStyle().layers || []).find(l => l.type === "symbol");
+  if(m.getLayer("amAur")) m.removeLayer("amAur");
+  if(m.getSource("amAur")) m.removeSource("amAur");
+  if(AM.img){
+    m.addSource("amAur", { type: "image", url: AM.img.url, coordinates: AM.img.coords });
+    m.addLayer({ id: "amAur", type: "raster", source: "amAur",
+      paint: { "raster-opacity": 0.9, "raster-fade-duration": 0, "raster-resampling": "linear" } }, lab ? lab.id : undefined);
+  }
+  const kp = kpAt(Date.now());
+  const lines = kp != null ? amViewLine(kp, north ? 1 : -1, lng0) : [];
+  const fc = { type: "Feature", properties: {}, geometry: { type: "MultiLineString", coordinates: lines } };
+  if(m.getSource("amLine")) m.getSource("amLine").setData(fc);
+  else {
+    m.addSource("amLine", { type: "geojson", data: fc });
+    m.addLayer({ id: "amLineH", type: "line", source: "amLine", paint: { "line-color": "#0b111d", "line-width": 4, "line-opacity": 0.35 } }, lab ? lab.id : undefined);
+    m.addLayer({ id: "amLine", type: "line", source: "amLine", paint: { "line-color": "#f2c46d", "line-width": 2.2, "line-dasharray": [3, 2] } }, lab ? lab.id : undefined);
+  }
+  /* the label as a marker, so it needs no map font (the plain map has none) */
+  if(AM.lab){ AM.lab.remove(); AM.lab = null; }
+  let at = null;
+  for(const l of lines) for(const p of l) if(Math.abs(p[0] - (PLACE.lng - 20)) <= 1) at = p;   // left of the pin: the zoom buttons are on the right
+  if(at){
+    const d = document.createElement("div"); d.className = "amLab";
+    d.textContent = "Kp " + Math.round(kp) + " now: seen low on the horizon " + (north ? "north" : "south") + " of this line";
+    AM.lab = new maplibregl.Marker({ element: d, anchor: north ? "top" : "bottom", offset: [0, north ? 6 : -6] }).setLngLat(at).addTo(m);
+  }
+  amText();
+}
+function amClose(){ if(AM.el) AM.el.hidden = true; }
+function amOpenNow(){ return !!(AM.el && !AM.el.hidden); }
+
 window.phRedraw = () => { try { render(true); } catch(e){} };
 window.njGraphOpen = () => gfOpen();
+window.njAuroraMap = () => amOpen();                  // build 64: for tests and later deep links
+window.njWindMap = pres => rdOpen(pres ? "pres" : "wind");   // build 64: the map from the Wind (or, true, Pressure) card
+window.njMap = which => rdOpen(which);                // build 64: "radar", "wind" or "pres", for tests
 function moonImg(){
   try {
     const ph2 = SCENE.phase, R = 44;
@@ -2807,7 +3136,49 @@ ph.addEventListener("scroll", () => {
 /* the sky: a tap goes to the scene (warning banner, aurora badge), a sideways
    swipe moves between saved places, and anything else scrolls the sheet */
 const top = $("phTop");
-$("phHero").addEventListener("click", e => { if(e.target.closest("#phUpd")){ e.stopPropagation(); phRefresh(); } });
+$("phHero").addEventListener("click", e => {
+  if(e.target.closest("#phUpd")){ e.stopPropagation(); phRefresh(); }
+  else if(e.target.closest("#phPin")){ e.stopPropagation(); phLocate(); }
+});
+/* build 64: the notice's × hides it until a notice with a new id; a tap on
+   the notice itself stays on the notice instead of reaching the scene */
+$("phHero").addEventListener("click", e => {
+  if(e.target.closest("#phNoticeX")){ e.stopPropagation(); if(NT.n) STORE.set(NOTICE_GONE, NT.n.id); heroSig = ""; render(); return; }
+  if(e.target.closest(".njNotice")) e.stopPropagation();
+});
+/* build 64: pull down from the top of the home page to refresh - the
+   forecast, and My location too when that's the place showing */
+(function(){
+  const ph = $("ph"), ring = document.createElement("div");
+  ring.id = "phPull"; ring.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>';
+  document.body.appendChild(ring);
+  const PULL = 80;
+  let y0 = -1, x0 = 0, dy = 0;
+  const show = (d, spin) => {
+    ring.style.opacity = d > 8 || spin ? Math.min(1, d/PULL + (spin ? 1 : 0)) : 0;
+    ring.style.transform = "translate(-50%," + Math.min(d, PULL*1.4)*0.7 + "px) rotate(" + d*3 + "deg)";
+    ring.classList.toggle("ready", d >= PULL); ring.classList.toggle("spin", !!spin);
+  };
+  ph.addEventListener("touchstart", e => {
+    y0 = ph.scrollTop <= 0 && !FREE ? e.touches[0].clientY : -1; x0 = e.touches[0].clientX; dy = 0;
+  }, { passive: true });
+  ph.addEventListener("touchmove", e => {
+    if(y0 < 0) return;
+    const t = e.touches[0]; dy = t.clientY - y0;
+    if(ph.scrollTop > 0 || Math.abs(t.clientX - x0) > Math.abs(dy)){ y0 = -1; show(0); return; }
+    show(Math.max(0, dy));
+  }, { passive: true });
+  ph.addEventListener("touchend", () => {
+    if(y0 < 0) return;
+    y0 = -1;
+    if(dy < PULL){ show(0); return; }
+    show(PULL, true);
+    if(isHere(PLACE) && APP && navigator.geolocation) locateHere(true);
+    phRefresh();
+    const t0 = Date.now(), w = setInterval(() => { if(!phRefreshing || Date.now() - t0 > 20000){ clearInterval(w); show(0); } }, 200);
+  }, { passive: true });
+})();
+
 let tx0 = 0, ty0 = 0, tt0 = 0;
 top.addEventListener("touchstart", e => { const t = e.touches[0]; tx0 = t.clientX; ty0 = t.clientY; tt0 = Date.now(); }, { passive: true });
 top.addEventListener("touchend", e => {
@@ -2833,9 +3204,10 @@ top.addEventListener("click", e => {
 window.njordBack = function(){
   if(aptOpenNow()){ aptClose(); return true; }
   if(avOpenNow()){ avClose(); return true; }
+  if(amOpenNow()){ amClose(); return true; }          // build 64: the aurora map sits over the aurora page
   if(auOpenNow()){ auClose(); return true; }
   if(gfOpenNow()){ const el = $("gfFull"); if(el.querySelector(".gfDrawer.open")) el.gfDrawer(false); else gfClose(); return true; }
-  if(rdOpenNow()){ if(!$("rdLay").hidden) $("rdLay").hidden = true; else if(!$("rdSet").hidden) $("rdSet").hidden = true; else rdClose(); return true; }
+  if(rdOpenNow()){ if(!$("rdSet").hidden) $("rdSet").hidden = true; else rdClose(); return true; }   // build 64: one map for radar, wind, pressure
   if(upsellOpen()){ closeUpsell(); return true; }
   if(!alertSheet.hidden){ closeAlerts(); return true; }
   if(typeof alertBoxOpen === "function" && alertBoxOpen()){ closeAlertBox(); return true; }
@@ -2881,27 +3253,29 @@ function goHere(){
   locateHere(true);
 }
 let lastLocate = 0;
-function locateHere(manual){
-  if(!navigator.geolocation) return;
+function locateHere(manual, done){
+  done = done || (() => {});
+  if(!navigator.geolocation){ done(); return; }
   lastLocate = Date.now();
   navigator.geolocation.getCurrentPosition(pos => {
     const lat = pos.coords.latitude, lng = pos.coords.longitude;
-    if((effOpenAt() !== "here" || NJ_GOTO) && !manual) return;
+    if((effOpenAt() !== "here" || NJ_GOTO) && !manual) return done();
     /* only move if we are still on (or heading to) "My location" */
-    if(manual && !isHere(PLACE) && here()) return;
+    if(manual && !isHere(PLACE) && here()) return done();
     if(kmBetween(lat, lng, PLACE.lat, PLACE.lng) < 2){             // already here: remember it as My location
-      STORE.set(HKEY, JSON.stringify(Object.assign({}, PLACE, { at: Date.now() }))); render(true); return;
+      STORE.set(HKEY, JSON.stringify(Object.assign({}, PLACE, { at: Date.now() }))); render(true); return done();
     }
     fetch("https://api.bigdatacloud.net/data/reverse-geocode-client?localityLanguage=en&latitude=" + lat + "&longitude=" + lng)
       .then(r => r.ok ? r.json() : Promise.reject(0))
       .then(j => placeFromBDC(j, lat, lng, false))
       .catch(() => placeFromBDC({}, lat, lng, false))
-      .then(() => render(true));
-  }, () => {}, { enableHighAccuracy: false, timeout: 10000, maximumAge: 5*60000 });
+      .then(() => { render(true); done(); });
+  }, () => done(), { enableHighAccuracy: false, timeout: 10000, maximumAge: manual ? 0 : 60000 });
 }
 if(APP && effOpenAt() === "here" && !NJ_GOTO) setTimeout(locateHere, 300);
 document.addEventListener("visibilitychange", () => {
-  if(!document.hidden && APP && effOpenAt() === "here" && Date.now() - lastLocate > 30*60000) locateHere();
+  /* build 64: 3 minutes, not 30 - a drive home is often shorter than half an hour */
+  if(!document.hidden && APP && effOpenAt() === "here" && Date.now() - lastLocate > 3*60000) locateHere();
 });
 /* Settings: in the app, "Home" means only a home you chose. Without one the
    panel says so (the wallpaper's built-in default home is not shown), and
@@ -3346,6 +3720,25 @@ function rdWms(layer, t){
   return RD.W + L.wms + "/ows?service=WMS&version=1.3.0&request=GetMap&layers=" + L.wms + "&styles=&crs=EPSG:3857&bbox={bbox-epsg-3857}" +
     "&width=512&height=512&format=image/png&transparent=true&time=" + new Date(t).toISOString();
 }
+/* build 64: state and country borders on top of the radar, wind colours and
+   pressure lines (Aaran, Dec 1: they disappeared under them), a little darker.
+   The map styles keep borders in the "boundary" source layer, drawn under
+   everything Njord adds; they move up to just below the place names. */
+function mapBorders(map){
+  try {
+    const st = map.getStyle(); if(!st || !st.layers) return;
+    const lab = st.layers.find(l => l.type === "symbol");
+    for(const l of st.layers){
+      if(l.type !== "line" || l["source-layer"] !== "boundary") continue;
+      if(lab) map.moveLayer(l.id, lab.id);
+      /* the style hides state lines below zoom 5, though the tiles carry them
+         from zoom 3 (Natural Earth); show them whenever the tiles have them */
+      map.setLayerZoomRange(l.id, 0, 24);
+      map.setPaintProperty(l.id, "line-color", "#36414f");
+      map.setPaintProperty(l.id, "line-opacity", 0.8);
+    }
+  } catch(e){}
+}
 /* lay the radar frames into a map, under the first label layer */
 function rdFrames(map, layer, shown){
   const times = rdTimes(), st = map.getStyle(), lab = st.layers.find(l => l.type === "symbol");
@@ -3357,6 +3750,7 @@ function rdFrames(map, layer, shown){
     map.addLayer({ id, type: "raster", source: id, paint: { "raster-opacity": k === shown ? 0.85 : 0,
       "raster-fade-duration": 0, "raster-opacity-transition": { duration: 0 } } }, lab ? lab.id : undefined);
   }
+  mapBorders(map);
   return times;
 }
 /* -- radar status (app build 49) --
@@ -3397,7 +3791,8 @@ function rdNoteText(){
 }
 function rdNoteSync(){
   const t = rdNoteText();
-  document.querySelectorAll(".rdNote").forEach(el => { el.textContent = t; el.hidden = !t; });
+  document.querySelectorAll(".rdNote:not(#rdNoteF)").forEach(el => { el.textContent = t; el.hidden = !t; });
+  mpNote();                                            // build 64: the full map's note also has wind notes
 }
 function rdWatch(map){
   map.on("sourcedata", e => { if(e && e.sourceId && /^rad\d/.test(e.sourceId) && e.tile && e.isSourceLoaded){ RDS.tileOk = Date.now(); RDS.tileErr = 0; } });
@@ -3454,37 +3849,76 @@ if(NJ_Q.get("brief") !== "1"){
   setInterval(rdCardSync, 3e3); rdCardSync();
   document.addEventListener("visibilitychange", rdCardSync);
 }
-rdCard.sec.addEventListener("click", () => rdOpen());
-/* -- full screen -- */
-let rdEl = null, rdMap = null, rdPin = null, rdTimesF = [], rdI = 0, rdPlay = false, rdT = 0;
-function rdOpen(){
-  if(!PLACE) return;
-  rdLib().then(ok => { if(ok) rdOpen2(); });
+rdCard.sec.addEventListener("click", () => rdOpen("radar"));
+/* build 64: the Wind and Pressure cards open the same map with their layer on
+   (the cards are redrawn, so the listener sits on the grid) */
+$("phDetails").addEventListener("click", e => {
+  if(e.target.closest(".pcWind")) rdOpen("wind");
+  else if(e.target.closest(".pcPress")) rdOpen("pres");
+});
+/* -- full screen: one map (build 64) --
+   build 64: radar, wind and pressure share one map (Aaran, Dec 1) instead of
+   two screens. The layers are switched at the top of the gear menu; a card
+   opens the map with its own layer on and the others as last chosen. One
+   timeline runs from the oldest radar frame to the last wind hour, with Now
+   a quarter of the way in so the radar frames stay easy to hit. */
+const MP = { on: { radar: true, wind: false, pres: false }, v: 0, play: false, acc: 0, hold: 0, fk: "", note: "" };
+const MP_S = 1000, MP_NOW = 250;                             // slider units; Now sits at a quarter (phone.css .mpTrack)
+const MP_LY = ["radar", "wind", "pres"];
+let rdEl = null, rdMap = null, rdPin = null, rdTimesF = [];
+/* build 64: the layers last chosen in the gear menu (the old wind map's Pressure button counts) */
+function mpSaved(){
+  let s = null; try { s = JSON.parse(STORE.get("map.layers") || "null"); } catch(e){}
+  if(!s || typeof s !== "object"){ s = {}; try { s.pres = STORE.get("wm.pres") === "1"; } catch(e){} }
+  return s;
 }
-function rdOpen2(){
+function rdOpen(which){
+  if(!PLACE) return;
+  which = MP_LY.includes(which) ? which : "radar";
+  const s = mpSaved();
+  MP_LY.forEach(k => MP.on[k] = !!s[k]);
+  MP.on[which] = true;
+  rdLib().then(ok => { if(ok) rdOpen2(which); else if(window.njNote) njNote("The map couldn't be loaded. Check the connection and try again."); });
+}
+function rdOpen2(which){
   if(!rdEl){
     rdEl = document.createElement("div"); rdEl.id = "rdFull"; rdEl.hidden = true;
     rdEl.innerHTML = '<div class="rdGL" id="rdMapF"></div>' +
       '<div class="rdTop"><button class="rdB" id="rdBack">‹ <span></span></button><span style="flex:1"></span>' +
-      '<button class="rdB rdGear" id="rdGear" aria-label="Radar settings">' +
+      '<button class="rdB rdGear" id="rdGear" aria-label="Map layers and settings">' +
       '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button></div>' +
-      '<div class="rdLay" id="rdLay" hidden></div><div class="rdLay" id="rdSet" hidden></div>' +
+      '<div class="rdLay" id="rdSet" hidden></div><div class="frBadge" id="frBadge" hidden>Forecast radar</div>' +
       '<div class="rdZoom"><button class="rdB" data-z="1">+</button><button class="rdB" data-z="-1">−</button><button class="rdB" data-z="0" aria-label="Back to the place">◎</button></div>' +
-      '<div class="rdBot"><div class="rdNote" hidden></div><div class="rdRow"><button class="rdPlay" id="rdPlay">▶</button><input type="range" id="rdSlide" min="0" max="' + (RD.N - 1) + '"><span id="rdTimeF"></span></div>' +
-      '<div class="rdLayName" id="rdLayName"></div><div class="rdLeg" id="rdLeg"></div><div class="rdAttr">Radar: NOAA/NWS · Map: OpenFreeMap, © OpenStreetMap</div></div>';
+      '<div class="rdBot"><div class="rdNote" id="rdNoteF" hidden></div><div class="wmHere" id="wmHere"></div>' +
+      '<div class="rdRow"><button class="rdPlay" id="rdPlay">▶</button><div class="mpTrack"><input type="range" id="rdSlide" min="0" max="' + MP_S + '" step="1"><i class="mpNow"></i></div>' +
+      '<button class="mpTime" id="rdTimeF" aria-label="Back to now"></button></div>' +
+      '<div class="rdLayName" id="rdLayName"></div><div class="rdLeg" id="rdLeg"></div>' +
+      '<div class="wmLeg" id="wmLeg" hidden><div class="wmBar" id="wmBar"></div><div class="wmTicks" id="wmTicks"></div></div>' +
+      '<div class="rdAttr" id="rdAttr"></div></div>';
     document.body.appendChild(rdEl);
     $("rdBack").onclick = rdClose;
-    $("rdPlay").onclick = () => rdSetPlay(!rdPlay);
-    $("rdSlide").oninput = e => { rdSetPlay(false); rdI = +e.target.value; rdFrame(); };
+    $("rdPlay").onclick = () => mpSetPlay(!MP.play);
+    /* build 64: in the past the thumb clicks onto the radar frames */
+    $("rdSlide").oninput = e => { mpSetPlay(false); const v = +e.target.value; MP.v = v < MP_NOW ? mpV(mpT(v)) : v; mpTime(); };
+    $("rdTimeF").onclick = () => { mpSetPlay(false); MP.v = MP_NOW; mpTime(); };   // build 64: tap the time = back to Now
     rdEl.querySelector(".rdZoom").onclick = e => {
       const b = e.target.closest("[data-z]"); if(!b || !rdMap) return;
       const d = +b.dataset.z;
-      if(d === 0) rdMap.easeTo({ center: [PLACE.lng, PLACE.lat], zoom: Math.max(rdMap.getZoom(), 7) });
+      if(d === 0) mpHome(true);
       else d > 0 ? rdMap.zoomIn() : rdMap.zoomOut();
     };
-    /* build 50: one gear panel - radar type, loop speed, map style */
-    $("rdGear").onclick = () => { $("rdLay").hidden = true; const m = $("rdSet"); m.hidden = !m.hidden; if(!m.hidden) rdSetMenu(); };
+    /* build 50: one gear panel - radar type, loop speed, map style;
+       build 64: with the map's layers at the top */
+    $("rdGear").onclick = () => { const m = $("rdSet"); m.hidden = !m.hidden; if(!m.hidden) rdSetMenu(); };
     $("rdSet").onclick = e => {
+      const y = e.target.closest("[data-ly]");
+      if(y){
+        const k = y.dataset.ly;
+        if(MP.on[k] && MP_LY.filter(x => MP.on[x]).length === 1) return;   // build 64: the last layer stays on
+        MP.on[k] = !MP.on[k];
+        try { STORE.set("map.layers", JSON.stringify(MP.on)); } catch(err){}
+        mpLayers(); rdSetMenu(); return;                                     // the menu stays open
+      }
       const l = e.target.closest("[data-l]");
       if(l){
         const L = RD.layers.find(x => x.id === l.dataset.l);
@@ -3493,75 +3927,706 @@ function rdOpen2(){
         RD.layer = L.id; rdLoadFrames(); rdSetMenu(); return;
       }
       const sp = e.target.closest("[data-sp]");
-      if(sp){ try { localStorage.setItem("njord.radarSpeed", sp.dataset.sp); } catch(err){} rdSetMenu(); if(rdPlay) rdSetPlay(true); return; }
+      if(sp){ try { localStorage.setItem("njord.radarSpeed", sp.dataset.sp); } catch(err){} rdSetMenu(); return; }
       const it = e.target.closest("[data-s]"); if(!it) return;
       try { localStorage.setItem("njord.radarStyle", it.dataset.s); } catch(err){}
       $("rdSet").hidden = true;
-      rdMap.setStyle(rdStyleUrl(it.dataset.s));
+      /* build 64: a full reload (no diff), so "style.load" always comes and puts the layers back */
+      WM.styled = false; rdMap.setStyle(rdStyleUrl(it.dataset.s), { diff: false });
       rdCardSync();
     };
   }
   rdEl.querySelector("#rdBack span").textContent = placeName(PLACE);
-  $("rdLay").hidden = true; $("rdSet").hidden = true;
+  $("rdSet").hidden = true;
   rdEl.hidden = false;
   const c = [PLACE.lng, PLACE.lat];
   if(!rdMap){
-    rdMap = new maplibregl.Map({ container: "rdMapF", style: rdStyleUrl(rdStyle()), center: c, zoom: 7, attributionControl: false, fadeDuration: 0, dragRotate: false, pitchWithRotate: false });
+    rdMap = new maplibregl.Map({ container: "rdMapF", style: rdStyleUrl(rdStyle()), center: c, zoom: 7, attributionControl: false, fadeDuration: 0,
+      dragRotate: false, pitchWithRotate: false, renderWorldCopies: false });
     rdWatch(rdMap);
     rdMap.touchZoomRotate.disableRotation();
     rdPin = new maplibregl.Marker({ color: "#4fa3b5" }).setLngLat(c).addTo(rdMap);
-    rdMap.on("style.load", () => { rdText(rdMap, RD.TEXT); rdLoadFrames(); });
+    /* build 64: the wind's particle canvas sits in the map's canvas box, over the map and under the pin */
+    WM.map = rdMap; WM.el = rdEl;
+    WM.cv = document.createElement("canvas"); WM.cv.className = "wmCv";
+    rdMap.getCanvasContainer().appendChild(WM.cv);
+    WM.cx = WM.cv.getContext("2d");
+    /* build 64: our own "style is in" flag - isStyleLoaded() stays false while
+       radar tiles load, which kept the isobars and layer switches from applying */
+    rdMap.on("style.load", () => { WM.styled = true; rdText(rdMap, RD.TEXT); WM.tintK = ""; WM.isoK = ""; FR.shown = -1; rdLoadFrames(); });
+    rdMap.on("movestart", () => { WM.moving = true; if(WM.P) WM.cx.clearRect(0, 0, WM.P.W, WM.P.H); });
+    rdMap.on("moveend", () => { WM.moving = false; wmView(); if(rdOpenNow() && (MP.on.wind || MP.on.pres)) wmLoad(); });
+    rdMap.on("resize", wmView);
+    rdMap.once("load", wmView);
+    /* build 64: tapping or dragging the map closes the gear menu */
+    rdMap.on("click", () => { $("rdSet").hidden = true; });
+    rdMap.on("dragstart", () => { $("rdSet").hidden = true; });
   } else {
-    rdMap.resize(); rdMap.jumpTo({ center: c, zoom: 7 }); rdPin.setLngLat(c);
-    if(rdMap.isStyleLoaded()) rdLoadFrames();
+    rdMap.resize(); rdPin.setLngLat(c);
+    if(WM.styled) rdLoadFrames();
   }
-  rdSetPlay(true);
+  mpHome(false);
+  /* build 64: the Radar card plays the past like before; Wind and Pressure open at Now */
+  MP.v = which === "radar" && !MP.on.wind && !MP.on.pres ? 0 : MP_NOW;
+  wmLoad(); mpLayers();
+  mpSetPlay(which === "radar");
 }
 function rdLoadFrames(){
-  rdI = RD.N - 1;
-  rdTimesF = rdFrames(rdMap, RD.layer, rdI);
-  const L = RD.layers.find(x => x.id === RD.layer);
+  rdTimesF = rdFrames(rdMap, RD.layer, RD.N - 1);
+  MP.fk = "";
   rdCheck(RD.layer); rdNoteSync();
-  $("rdLayName").textContent = L.name;
-  $("rdLeg").innerHTML = L.dbz ? '<div class="rdBar">' + RD_LEG.map(c => '<i style="background:' + c + '"></i>').join("") + '</div><div class="rdLk"><span>Light</span><span>Moderate</span><span>Heavy</span><span>Severe</span></div>' : "";
-  rdFrame();
+  mpLayers();
 }
-function rdClose(){ if(rdEl){ rdEl.hidden = true; rdSetPlay(false); } }
+function rdClose(){ if(rdEl){ rdEl.hidden = true; $("rdSet").hidden = true; mpSetPlay(false); cancelAnimationFrame(WM.raf); WM.raf = 0; } }
 function rdOpenNow(){ return !!(rdEl && !rdEl.hidden); }
-function rdMenu(){
-  $("rdLay").innerHTML = RD.layers.map(L => {
-    const lock = (L.paid && FREE) || L.soon;
-    return '<div data-l="' + L.id + '" class="' + (L.id === RD.layer ? "on " : "") + (lock ? "lk" : "") + '"><span>' + (L.paid && FREE ? LOCK_SVG : "") + esc(L.name) + '</span><small>' + esc(L.note) + '</small></div>';
-  }).join("") + (FREE ? '<div class="rdFreeNote">More radar layers are coming in <b>Njord</b>, the paid version</div>' : "");
-}
 function rdSetMenu(){
-  const cur = rdStyle(), spd = rdSpeed();
+  const cur = rdStyle(), spd = rdSpeed(), n = MP_LY.filter(x => MP.on[x]).length;
+  const m = WM.man, fh = m && m.hours && m.hours.length ? m.hours[m.hours.length - 1].f : 18, rh = RD.N*RD.STEP/3600e3;
+  const LY = { radar: ["Radar", "rain & snow, past " + (rh === 1 ? "hour" : rh + " hours")],
+               wind: ["Wind", "moving streaks, next " + fh + " hours"], pres: ["Pressure", "isobars, highs & lows"] };
   $("rdSet").innerHTML =
-    '<div class="rdHead">Radar type</div>' + RD.layers.map(L => {
+    '<div class="rdHead">Show on the map</div>' + MP_LY.map(k =>
+      '<div data-ly="' + k + '" class="mpLy' + (MP.on[k] && n === 1 ? " fix" : "") + '"><span>' + LY[k][0] + '<small>' + esc(LY[k][1]) + '</small></span>' +
+      '<i class="njTog' + (MP.on[k] ? " on" : "") + '" role="switch" aria-checked="' + MP.on[k] + '"></i></div>').join("") +
+    (MP.on.radar ? '<div class="rdHead">Radar type</div>' + RD.layers.map(L => {
       const lock = (L.paid && FREE) || L.soon;
       return '<div data-l="' + L.id + '" class="' + (L.id === RD.layer ? "on " : "") + (lock ? "lk" : "") + '"><span>' +
         (L.id === RD.layer ? "✓ " : "") + (L.paid && FREE ? LOCK_SVG : "") + esc(L.name) + '</span><small>' + esc(L.note) + '</small></div>';
-    }).join("") + (FREE ? '<div class="rdFreeNote">More radar layers are coming in <b>Njord</b>, the paid version</div>' : "") +
-    '<div class="rdHead">Loop speed</div><div class="rdSpd">' + RD_SPEEDS.map(x =>
+    }).join("") + (FREE ? '<div class="rdFreeNote">More radar layers are coming in <b>Njord</b>, the paid version</div>' : "") : "") +
+    '<div class="rdHead">Play speed</div><div class="rdSpd">' + RD_SPEEDS.map(x =>
       '<button data-sp="' + x.id + '" class="' + (x.id === spd ? "on" : "") + '">' + x.name + '</button>').join("") + '</div>' +
     '<div class="rdHead">Map style</div>' + RD.STYLES.map(x =>
     '<div data-s="' + x.id + '" class="' + (x.id === cur ? "on" : "") + '"><span>' + (x.id === cur ? "✓ " : "") + esc(x.name) + '</span><small>' + esc(x.note) + '</small></div>').join("");
 }
-/* build 50: radar loop speed - time on each frame, and the pause on the newest */
+/* build 50: radar loop speed - time on each frame, and the pause on the newest
+   (build 64: also how fast the wind hours go by) */
 const RD_SPEEDS = [ { id: "slow", name: "Slow", f: 1000, end: 2600 }, { id: "normal", name: "Normal", f: 500, end: 1600 },
                     { id: "fast", name: "Fast", f: 280, end: 1100 } ];
 function rdSpeed(){ try { const v = localStorage.getItem("njord.radarSpeed"); if(RD_SPEEDS.some(x => x.id === v)) return v; } catch(e){} return "normal"; }
 const rdSpd = () => RD_SPEEDS.find(x => x.id === rdSpeed());
-function rdFrame(){
+
+/* ---- Wind map (app build 64) ------------------------------------------------
+   build 64: NOAA HRRR's 10 m winds as moving streaks over the radar's map
+   (same MapLibre basemap, style and bigger labels). An hourly GitHub job in
+   the public Njord repo turns the newest HRRR run into small PNGs (U in red,
+   V in green, 0.25 degrees over the lower 48) and Njord's relay passes them
+   on (/wind/...). A few thousand particles drift through the field on a
+   canvas over the map, leaving fading trails; a soft colour wash under the
+   town names shows the speed. The time slider and play blend between the
+   forecast hours. HRRR only covers the lower 48, so elsewhere the map shows
+   the US with a short note. */
+const WM = { el: null, map: null, pin: null, man: null, frames: [], at: 0, busy: false, err: "",
+             t: 0, cv: null, cx: null, P: null, n: 0, px: null, py: null, pa: null,
+             fu: null, fv: null, fm: null, ft: -1, tintK: "", raf: 0, last: 0, moving: false,
+             fp: null, pres: false, isoK: "" };
+const WM_URL = RELAY + "/wind/";
+const WM_TOP = 25;                                      // m/s at the top of the colour scale
+/* colour stops in m/s (calm blue -> green -> yellow -> orange -> red -> purple, as wind maps go) */
+const WM_COL = [[0, [64, 110, 190]], [3, [58, 160, 200]], [6, [60, 190, 150]], [9, [140, 205, 80]],
+                [12, [240, 210, 70]], [16, [240, 145, 55]], [20, [215, 70, 60]], [25, [170, 60, 150]]];
+function wmRGB(s){
+  if(s <= 0) return WM_COL[0][1];
+  for(let k = 1; k < WM_COL.length; k++){
+    const [b, cb] = WM_COL[k], [a, ca] = WM_COL[k - 1];
+    if(s <= b){ const f = (s - a)/(b - a); return [0, 1, 2].map(c => Math.round(ca[c] + (cb[c] - ca[c])*f)); }
+  }
+  return WM_COL[WM_COL.length - 1][1];
+}
+/* build 64: HRRR's box with a little margin - the lower 48 (and the edges of Canada and Mexico) */
+function wmCovers(p){ return !!p && p.lat > 24.5 && p.lat < 49.6 && p.lng > -124.6 && p.lng < -66.6; }
+const wmMS = ms => CONFIG.units === "imperial" ? ms*2.236936 : windMS() ? ms : ms*3.6;
+
+/* -- data -- */
+/* build 64: which model - NOAA HRRR (3 km) for the lower 48, NOAA GFS (global,
+   0.5 degree) everywhere else; same files and encoding from the same job */
+/* build 64: chosen by what the map shows, not only the place - HRRR while
+   the whole view is inside its box, GFS once the view reaches past it
+   (zoomed out, or panned into Canada or the ocean), so nothing goes blank */
+function wmViewIn(){
+  const m = WM.map; if(!m || !m.getContainer().clientWidth) return wmCovers(PLACE);
+  const b = m.getBounds();
+  return wmCovers({ lat: b.getNorth(), lng: b.getWest() }) && wmCovers({ lat: b.getSouth(), lng: b.getEast() });
+}
+const wmSrc = () => wmViewIn() ? "manifest.json" : "global-manifest.json";
+function wmLoad(){
+  const want = wmSrc();
+  if(WM.srcF && WM.srcF !== want){
+    /* keep each model's hours, so panning back and forth doesn't fetch again */
+    WM.cache = WM.cache || {};
+    if(WM.man) WM.cache[WM.srcF] = { man: WM.man, frames: WM.frames, at: WM.at };
+    const c = WM.cache[want];
+    WM.man = c ? c.man : null; WM.frames = c ? c.frames : []; WM.at = c ? c.at : 0;
+    WM.fu = null; WM.ft = -1; WM.tintK = ""; WM.isoK = ""; WM.srcF = want;
+    if(WM.man){ WM.t = wmTAt(mpT(MP.v)); wmView(); mpLayers(); }
+  }
+  if(WM.busy || (WM.man && Date.now() - WM.at < 10*60e3)) return;
+  WM.busy = true; WM.srcF = want;
+  cachedJSON(WM_URL + want, 5*60e3).then(m => {
+    if(!m || !m.grid || !Array.isArray(m.hours) || !m.hours.length) throw "bad manifest";
+    if(WM.srcF !== want) return;                        // the place changed mid-flight
+    WM.at = Date.now(); WM.err = "";
+    if(WM.man && WM.man.run === m.run) return;
+    WM.man = m;
+    WM.frames = m.hours.map(h => ({ valid: Date.parse(h.valid), file: h.file, u: null }));
+    WM.t = wmTAt(mpT(MP.v)); WM.ft = -1; WM.tintK = "";
+    mpLayers();
+    /* the hour on screen first, then the rest */
+    const first = Math.round(WM.t);
+    return wmFrame(WM.frames[first]).then(() => { mpTime(); return Promise.all(WM.frames.filter((f, k) => k !== first).map(wmFrame)); });
+  }).catch(e => { WM.err = String(e && e.message || e); })
+    .finally(() => { WM.busy = false; mpLayers(); if(!WM.man && WM.srcF !== want) wmLoad(); });
+}
+function wmFrame(fr){
+  const M = WM.man;                                    // the model may change while this loads
+  return fetch(WM_URL + fr.file).then(r => r.ok ? r.blob() : Promise.reject("HTTP " + r.status))
+    .then(b => wmPixels(b, M.grid)).then(d => {
+      const n = M.grid.nx*M.grid.ny, s = M.scale || 40;
+      const u = new Float32Array(n), v = new Float32Array(n), ok = new Uint8Array(n);
+      /* build 64: blue is 0 outside HRRR; inside it the sea-level pressure
+         (manifest "pres": hPa = base + (byte - 1)*step; 255 = none), or 255
+         from a job without pressure */
+      const pr = M.pres, p = pr ? new Float32Array(n) : null;
+      for(let k = 0, q = 0; k < n; k++, q += 4){
+        u[k] = (d[q] - 127.5)/127.5*s; v[k] = (d[q + 1] - 127.5)/127.5*s; ok[k] = d[q + 2] > 0 ? 1 : 0;
+        if(p) p[k] = d[q + 2] > 0 && d[q + 2] < 255 ? pr.base + (d[q + 2] - 1)*pr.step : NaN;
+      }
+      fr.u = u; fr.v = v; fr.ok = ok; fr.p = p; WM.ft = -1; WM.tintK = ""; WM.isoK = "";
+    }).catch(e => { fr.err = String(e); });
+}
+/* PNG -> RGBA bytes; no colour conversion, so the bytes stay the job's numbers */
+function wmPixels(blob, g){
+  const read = img => { const c = document.createElement("canvas"); c.width = g.nx; c.height = g.ny;
+    const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(img, 0, 0); return x.getImageData(0, 0, g.nx, g.ny).data; };
+  if(window.createImageBitmap)
+    return createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" }).then(read);
+  return new Promise((ok, no) => { const u = URL.createObjectURL(blob), im = new Image();
+    im.onload = () => { URL.revokeObjectURL(u); ok(read(im)); }; im.onerror = () => { URL.revokeObjectURL(u); no("png"); }; im.src = u; });
+}
+/* the field at time t: the two hours around it blended (hours not loaded yet are skipped) */
+function wmField(){
+  const F = WM.frames; if(!F.length || !WM.man) return false;
+  if(WM.fu && Math.abs(WM.ft - WM.t) < 0.01) return true;
+  const n = WM.man.grid.nx*WM.man.grid.ny;
+  let a = Math.floor(WM.t), b = Math.min(F.length - 1, a + 1), f = WM.t - a;
+  if(!F[a].u && F[b].u){ a = b; f = 0; } else if(F[a].u && !F[b].u){ b = a; f = 0; }
+  if(!F[a].u) return false;
+  if(!WM.fu || WM.fu.length !== n){ WM.fu = new Float32Array(n); WM.fv = new Float32Array(n); WM.fm = new Uint8Array(n); WM.fp = new Float32Array(n); }
+  const A = F[a], B = F[b], g = 1 - f;
+  for(let k = 0; k < n; k++){ WM.fu[k] = A.u[k]*g + B.u[k]*f; WM.fv[k] = A.v[k]*g + B.v[k]*f; WM.fm[k] = A.ok[k] & B.ok[k]; }
+  if(A.p && B.p) for(let k = 0; k < n; k++) WM.fp[k] = A.p[k]*g + B.p[k]*f;
+  else WM.fp.fill(NaN);
+  WM.ft = WM.t;
+  return true;
+}
+/* bilinear wind at a lon/lat into out[0..1]; false outside the data */
+function wmAt(lon, lat, out){
+  const g = WM.man.grid;
+  /* build 64: the global grid wraps at the date line - its last column's
+     right-hand neighbour is column 0 */
+  if(g.wrap) lon = ((lon - g.west) % 360 + 360) % 360 + g.west;
+  const gx = (lon - g.west)/g.step, gy = (g.north - lat)/g.step;
+  if(!(gx >= 0 && gy >= 0 && (g.wrap ? gx < g.nx : gx < g.nx - 1) && gy < g.ny - 1)) return false;
+  const i = gx | 0, j = gy | 0, fx = gx - i, fy = gy - j, k = j*g.nx + i, m = WM.fm;
+  const k1 = g.wrap && i === g.nx - 1 ? j*g.nx : k + 1, k2 = k + g.nx, k3 = k1 + g.nx;
+  if(!m[k] || !m[k1] || !m[k2] || !m[k3]) return false;
+  const U = WM.fu, V = WM.fv, a = (1 - fx)*(1 - fy), b = fx*(1 - fy), c = (1 - fx)*fy, d = fx*fy;
+  out[0] = U[k]*a + U[k1]*b + U[k2]*c + U[k3]*d;
+  out[1] = V[k]*a + V[k1]*b + V[k2]*c + V[k3]*d;
+  return true;
+}
+
+/* -- colour wash under the labels --
+   build 64: an image laid on the map. MapLibre stretches an image straight
+   in Mercator, so its rows are spaced in Mercator, not in latitude */
+const wmMerc = lat => Math.log(Math.tan(Math.PI/4 + lat*Math.PI/360));
+const wmLat = y => Math.atan(Math.sinh(y))*180/Math.PI;                // and back
+function wmTint(){
+  if(!WM.map || !WM.man || !WM.fu || !WM.styled) return;
+  const key = WM.man.run + "|" + Math.round(WM.t*2);
+  if(key === WM.tintK && WM.map.getSource("wmTint")) return;
+  WM.tintK = key;
+  /* build 64: the world grid runs pole to pole and -180..179.5; the image
+     stays inside what a web map can show (about 85 degrees) and spans 180 */
+  const g0 = WM.man.grid, g = g0.wrap ? Object.assign({}, g0, { north: Math.min(g0.north, 85), south: Math.max(g0.south, -85), east: 180 }) : g0;
+  const W = g.wrap ? 1440 : g.nx, H = Math.round((g.wrap ? 2*g.nx*0.5 : g.ny*1.35)), yN = wmMerc(g.north), yS = wmMerc(g.south);
+  const c = document.createElement("canvas"); c.width = W; c.height = H;
+  const x = c.getContext("2d"), img = x.createImageData(W, H), o = [0, 0];
+  for(let r = 0; r < H; r++){
+    const lat = wmLat(yN + (yS - yN)*(r + 0.5)/H);
+    for(let i = 0; i < W; i++){
+      const q = (r*W + i)*4, lon = g.west + (g.east - g.west)*(i + 0.5)/W;   // g.east is 180 for the world
+      if(!wmAt(lon, lat, o)){ img.data[q + 3] = 0; continue; }
+      const rgb = wmRGB(Math.hypot(o[0], o[1]));
+      img.data[q] = rgb[0]; img.data[q + 1] = rgb[1]; img.data[q + 2] = rgb[2]; img.data[q + 3] = 255;
+    }
+  }
+  x.putImageData(img, 0, 0);
+  const url = c.toDataURL(), coords = [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]];
+  const src = WM.map.getSource("wmTint");
+  if(src) src.updateImage({ url, coordinates: coords });
+  else {
+    const lab = WM.map.getStyle().layers.find(l => l.type === "symbol");
+    WM.map.addSource("wmTint", { type: "image", url, coordinates: coords });
+    WM.map.addLayer({ id: "wmTint", type: "raster", source: "wmTint",
+      paint: { "raster-opacity": 0.62, "raster-fade-duration": 0, "raster-resampling": "linear" } }, lab ? lab.id : undefined);
+    mapBorders(WM.map);
+  }
+}
+
+/* -- pressure: isobars and highs / lows (build 64) --
+   Contours every 4 mb (the usual weather-map spacing) by marching squares on
+   HRRR's sea-level pressure, joined into lines so MapLibre can label them;
+   H and L where the pressure is the highest or lowest for about 2.5 degrees
+   around and stands out by at least 2 mb. Drawn by MapLibre, so they follow
+   the map as it moves. Labels are in millibars, as US weather maps are. */
+const WM_ISO = 4;
+function wmIsoGeo(){
+  const g = WM.man.grid, nx = g.nx, ny = g.ny;
+  /* the job stores pressure in 0.5 mb steps, which leaves stair steps in
+     the contours: a light 3x3 smoothing first (cells without data stay out) */
+  const P = new Float32Array(nx*ny), Q = WM.fp;
+  for(let j = 0; j < ny; j++) for(let i = 0; i < nx; i++){
+    let sum = 0, n = 0;
+    for(let y = Math.max(0, j - 1); y <= Math.min(ny - 1, j + 1); y++)
+      for(let x = Math.max(0, i - 1); x <= Math.min(nx - 1, i + 1); x++){ const v = Q[y*nx + x]; if(v === v){ sum += v; n++; } }
+    P[j*nx + i] = Q[j*nx + i] === Q[j*nx + i] && n ? sum/n : NaN;
+  }
+  const lon = i => g.west + i*g.step, lat = j => g.north - j*g.step;
+  let lo = Infinity, hi = -Infinity;
+  for(let k = 0; k < P.length; k++){ const v = P[k]; if(v === v){ if(v < lo) lo = v; if(v > hi) hi = v; } }
+  const lines = [];
+  if(!(hi > lo)) return { lines, marks: [] };
+  for(let L = Math.ceil(lo/WM_ISO)*WM_ISO; L <= hi; L += WM_ISO){
+    /* segments, keyed by their end points so they can be chained */
+    const segs = [], key = (x, y) => x.toFixed(3) + "," + y.toFixed(3);
+    const cut = (a, b, fa, fb) => (L - fa)/(fb - fa);
+    for(let j = 0; j < ny - 1; j++) for(let i = 0; i < nx - 1; i++){
+      const k = j*nx + i, a = P[k], b = P[k + 1], c = P[k + nx + 1], d = P[k + nx];
+      if(!(a === a && b === b && c === c && d === d)) continue;
+      const idx = (a > L ? 8 : 0) | (b > L ? 4 : 0) | (c > L ? 2 : 0) | (d > L ? 1 : 0);
+      if(idx === 0 || idx === 15) continue;
+      /* edge points in grid units: top (a-b), right (b-c), bottom (d-c), left (a-d) */
+      const T = () => [i + cut(0, 0, a, b), j], R = () => [i + 1, j + cut(0, 0, b, c)],
+            B = () => [i + cut(0, 0, d, c), j + 1], Lf = () => [i, j + cut(0, 0, a, d)];
+      const add = (p, q) => segs.push([p, q]);
+      switch(idx){
+        case 1: case 14: add(Lf(), B()); break;
+        case 2: case 13: add(B(), R()); break;
+        case 3: case 12: add(Lf(), R()); break;
+        case 4: case 11: add(T(), R()); break;
+        case 6: case 9: add(T(), B()); break;
+        case 7: case 8: add(Lf(), T()); break;
+        case 5: add(Lf(), T()); add(B(), R()); break;
+        case 10: add(T(), R()); add(Lf(), B()); break;
+      }
+    }
+    /* chain the segments into lines */
+    const ends = new Map(), used = new Uint8Array(segs.length);
+    segs.forEach((sg, n) => { for(const p of sg){ const kk = key(p[0], p[1]); (ends.get(kk) || ends.set(kk, []).get(kk)).push(n); } });
+    for(let n = 0; n < segs.length; n++){
+      if(used[n]) continue;
+      used[n] = 1;
+      const line = [segs[n][0], segs[n][1]];
+      for(const dir of [1, 0]){
+        for(;;){
+          const tip = dir ? line[line.length - 1] : line[0];
+          const nb = (ends.get(key(tip[0], tip[1])) || []).find(m => !used[m]);
+          if(nb == null) break;
+          used[nb] = 1;
+          const [p, q] = segs[nb], far = key(p[0], p[1]) === key(tip[0], tip[1]) ? q : p;
+          dir ? line.push(far) : line.unshift(far);
+        }
+      }
+      if(line.length < 4) continue;
+      /* two rounds of corner cutting (Chaikin) so the lines curve */
+      let pts = line;
+      for(let r = 0; r < 2; r++){
+        const o = [pts[0]];
+        for(let q = 0; q < pts.length - 1; q++){
+          const [x0, y0] = pts[q], [x1, y1] = pts[q + 1];
+          o.push([x0*0.75 + x1*0.25, y0*0.75 + y1*0.25], [x0*0.25 + x1*0.75, y0*0.25 + y1*0.75]);
+        }
+        o.push(pts[pts.length - 1]); pts = o;
+      }
+      lines.push({ type: "Feature", properties: { mb: String(L) },
+        geometry: { type: "LineString", coordinates: pts.map(([x, y]) => [lon(x), lat(y)]) } });
+    }
+  }
+  /* highs and lows */
+  const marks = [], R = 10;
+  for(let j = R; j < ny - R; j += 2) for(let i = R; i < nx - R; i += 2){
+    const v = P[j*nx + i]; if(!(v === v)) continue;
+    let isMin = true, isMax = true, mn = v, mx = v;
+    for(let y = j - R; y <= j + R && (isMin || isMax); y++) for(let x = i - R; x <= i + R; x++){
+      const w = P[y*nx + x]; if(!(w === w)) continue;
+      if(w < v) isMin = false; if(w > v) isMax = false;
+      if(w < mn) mn = w; if(w > mx) mx = w;
+    }
+    if(isMin && mx - v >= 2) marks.push({ type: "Feature", properties: { t: "L", mb: String(Math.round(v)) }, geometry: { type: "Point", coordinates: [lon(i), lat(j)] } });
+    if(isMax && v - mn >= 2) marks.push({ type: "Feature", properties: { t: "H", mb: String(Math.round(v)) }, geometry: { type: "Point", coordinates: [lon(i), lat(j)] } });
+  }
+  return { lines, marks };
+}
+function wmIso(){
+  const M = WM.map;
+  if(!M || !WM.styled) return;
+  const on = WM.pres && WM.man && WM.man.pres && wmField();   // build 64: pressure can be on without the wind
+  const vis = on ? "visible" : "none";
+  if(!on){ ["wmIso", "wmIsoLab", "wmHL", "wmHLmb"].forEach(id => M.getLayer(id) && M.setLayoutProperty(id, "visibility", "none")); return; }
+  const k = WM.man.run + "|" + Math.round(WM.t*4);
+  if(k !== WM.isoK || !M.getSource("wmIso")){
+    WM.isoK = k;
+    const geo = wmIsoGeo(), L = { type: "FeatureCollection", features: geo.lines }, H = { type: "FeatureCollection", features: geo.marks };
+    if(M.getSource("wmIso")){ M.getSource("wmIso").setData(L); M.getSource("wmHL").setData(H); }
+    else {
+      M.addSource("wmIso", { type: "geojson", data: L });
+      M.addSource("wmHL", { type: "geojson", data: H });
+      const font = ["Noto Sans Regular"], bold = ["Noto Sans Bold"];
+      M.addLayer({ id: "wmIso", type: "line", source: "wmIso",
+        paint: { "line-color": "#1e2a3a", "line-width": ["case", ["==", ["%", ["to-number", ["get", "mb"]], 20], 0], 1.6, 1.0], "line-opacity": 0.75 } });
+      M.addLayer({ id: "wmIsoLab", type: "symbol", source: "wmIso",
+        layout: { "symbol-placement": "line", "symbol-spacing": 260, "text-field": ["get", "mb"], "text-font": font, "text-size": 11, "text-keep-upright": true },
+        paint: { "text-color": "#1e2a3a", "text-halo-color": "rgba(255,255,255,.85)", "text-halo-width": 1.4 } });
+      M.addLayer({ id: "wmHL", type: "symbol", source: "wmHL",
+        layout: { "text-field": ["get", "t"], "text-font": bold, "text-size": 26, "text-allow-overlap": true },
+        paint: { "text-color": ["case", ["==", ["get", "t"], "H"], "#1f5fd1", "#d23c32"], "text-halo-color": "rgba(255,255,255,.9)", "text-halo-width": 2 } });
+      M.addLayer({ id: "wmHLmb", type: "symbol", source: "wmHL",
+        layout: { "text-field": ["get", "mb"], "text-font": font, "text-size": 11, "text-offset": [0, 1.7], "text-allow-overlap": true },
+        paint: { "text-color": "#1e2a3a", "text-halo-color": "rgba(255,255,255,.9)", "text-halo-width": 1.4 } });
+    }
+  }
+  ["wmIso", "wmIsoLab", "wmHL", "wmHLmb"].forEach(id => M.getLayer(id) && M.setLayoutProperty(id, "visibility", vis));
+}
+
+/* -- particles --
+   build 64: positions in CSS pixels; the screen -> lon/lat mapping is worked
+   out once per view (no rotation or tilt on this map), so each step is a
+   table lookup and a bilinear sample. Fewer particles on smaller screens. */
+function wmView(){
+  if(!WM.map || !WM.cv) return;
+  const box = WM.map.getContainer(), W = box.clientWidth, H = box.clientHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if(WM.cv.width !== Math.round(W*dpr) || WM.cv.height !== Math.round(H*dpr)){
+    WM.cv.width = Math.round(W*dpr); WM.cv.height = Math.round(H*dpr);
+    WM.cv.style.width = W + "px"; WM.cv.style.height = H + "px";
+  }
+  WM.cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const tl = WM.map.unproject([0, 0]), br = WM.map.unproject([W, H]);
+  const yN = wmMerc(tl.lat), yS = wmMerc(br.lat), lat = new Float32Array(H + 1);
+  for(let y = 0; y <= H; y++) lat[y] = wmLat(yN + (yS - yN)*y/H);
+  WM.P = { W, H, west: tl.lng, kx: (br.lng - tl.lng)/W, lat };
+  /* build 64: fewer over the radar, so the radar reads */
+  const n = Math.round(Math.max(600, Math.min(3500, W*H/120))*(MP.on.radar ? 0.55 : 1));
+  if(WM.n !== n){ WM.n = n; WM.px = new Float32Array(n); WM.py = new Float32Array(n); WM.pa = new Float32Array(n); WM.pl = new Float32Array(n); }
+  for(let k = 0; k < n; k++) wmSeed(k, true);
+  WM.cx.clearRect(0, 0, W, H);
+}
+function wmSeed(k, spread){
+  const P = WM.P;
+  WM.px[k] = Math.random()*P.W; WM.py[k] = Math.random()*P.H;
+  WM.pl[k] = 40 + Math.random()*70;                     // frames to live
+  WM.pa[k] = spread ? Math.random()*WM.pl[k] : 0;       // staggered so they don't all die at once
+}
+const WM_O = [0, 0];
+function wmStep(dt){
+  const P = WM.P, c = WM.cx; if(!P) return;
+  /* fade the trails: keep 92% of what was there each frame */
+  c.globalCompositeOperation = "destination-in";
+  c.fillStyle = "rgba(0,0,0," + Math.pow(0.92, dt).toFixed(3) + ")";
+  c.fillRect(0, 0, P.W, P.H);
+  c.globalCompositeOperation = "source-over";
+  if(!wmField()) return;
+  /* about 1.6 px per frame at 10 m/s (100 px a second), the same at any zoom */
+  const k0 = 0.16*dt, X = WM.px, Y = WM.py, A = WM.pa, L = WM.pl;
+  const slow = new Path2D(), mid = new Path2D(), fast = new Path2D();
+  for(let k = 0; k < WM.n; k++){
+    const x = X[k], y = Y[k];
+    if((A[k] += dt) > L[k] || x < 0 || y < 0 || x >= P.W || y >= P.H || !wmAt(P.west + x*P.kx, P.lat[y | 0], WM_O)){ wmSeed(k, false); continue; }
+    const u = WM_O[0], v = WM_O[1], s = u*u + v*v;
+    const nx = x + u*k0, ny = y - v*k0;
+    const path = s < 25 ? slow : s < 144 ? mid : fast;  // <5, <12, faster m/s
+    path.moveTo(x, y); path.lineTo(nx, ny);
+    X[k] = nx; Y[k] = ny;
+  }
+  c.lineCap = "round";
+  /* build 64: over the radar there's no colour wash, so the white streaks are
+     thinner, with a faint dark edge to show on the light map */
+  const k1 = MP.on.radar ? 0.8 : 1;
+  if(MP.on.radar){ c.strokeStyle = "rgba(15,26,46,.2)"; c.lineWidth = 2.4; c.stroke(slow); c.stroke(mid); c.stroke(fast); }
+  c.lineWidth = 1.1*k1; c.strokeStyle = "rgba(255,255,255,.55)"; c.stroke(slow);
+  c.lineWidth = 1.4*k1; c.strokeStyle = "rgba(255,255,255,.78)"; c.stroke(mid);
+  c.lineWidth = 1.7*k1; c.strokeStyle = "rgba(255,255,255,.95)"; c.stroke(fast);
+}
+/* build 64: one loop for the open map - plays the timeline and moves the
+   wind streaks; it stops when neither is needed */
+function wmTick(ts){
+  WM.raf = 0;
+  if(!rdOpenNow() || document.hidden) return;
+  const ms = WM.last ? Math.min(50, ts - WM.last) : 16.7;
+  WM.last = ts;
+  if(MP.play) mpPlayStep(ms);
+  if(MP.on.wind){
+    if(!WM.moving) wmStep(ms/16.7);
+    if(!MP.on.radar) wmTint();
+  }
+  if(MP.on.wind || MP.play) WM.raf = requestAnimationFrame(wmTick);
+}
+function wmRun(){ if(!WM.raf && rdOpenNow() && !document.hidden && (MP.on.wind || MP.play)){ WM.last = 0; WM.raf = requestAnimationFrame(wmTick); } }
+document.addEventListener("visibilitychange", () => { if(document.hidden){ cancelAnimationFrame(WM.raf); WM.raf = 0; } else wmRun(); });
+
+const wmClock = t => {
+  const p = zonedParts(new Date(t), PLACE && PLACE.tz), now = zonedParts(new Date(), PLACE && PLACE.tz);
+  const day = p.day === now.day ? "" : new Date(t).toLocaleDateString([], { weekday: "short", timeZone: PLACE && PLACE.tz || undefined }) + " ";
+  /* build 64: always with minutes ("4:00 PM"), so the label keeps its width
+     while the map plays and the slider doesn't jump (Aaran, Dec 1) */
+  return day + fmtTime(p.hour*60 + p.minute);
+};
+/* -- forecast radar (build 64) --
+   Past Now the radar layer shows NOAA HRRR's simulated reflectivity: what the
+   model expects radar to show, hour by hour to 18 hours (made by the public
+   repo's hourly job, rad-*.png). It is a forecast, not a scan, so it says so:
+   a "Forecast radar" badge on the map, a line under the slider and its own
+   credit. Only for the reflectivity layers (base and composite); the others
+   keep fading out past Now. Lower 48 only. */
+const FR = { man: null, frames: [], at: 0, busy: false, err: "", shown: -1 };
+const FR_RGB = RD_LEG.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)));
+const frCan = () => !!(MP.on.radar && FR.man && (RD.layer === "bref" || RD.layer === "cref"));
+function frLoad(){
+  if(!MP.on.radar || FR.busy || Date.now() - FR.at < (FR.man ? 10 : 2)*60e3) return;
+  FR.busy = true;
+  cachedJSON(WM_URL + "radar-manifest.json", 5*60e3).then(m => {
+    if(!m || !m.grid || !m.dbz || !Array.isArray(m.hours) || !m.hours.length) throw "bad manifest";
+    FR.at = Date.now(); FR.err = "";
+    if(FR.man && FR.man.run === m.run) return;
+    FR.man = m; FR.shown = -1;
+    FR.frames = m.hours.map(h => ({ valid: Date.parse(h.valid), file: h.file, url: null }));
+    mpLayers();
+    /* the hours still ahead, nearest first, one at a time (each is ~1 MP of work) */
+    const now = Date.now(), todo = FR.frames.filter(f => f.valid > now - 45*60e3);
+    return todo.reduce((p, f) => p.then(() => FR.man === m ? frFrame(f, m) : null).then(() => { if(rdOpenNow()) mpTime(); }), Promise.resolve());
+  }).catch(e => { FR.err = String(e && e.message || e); FR.at = Date.now(); })   // not again for 2 min
+    .finally(() => { FR.busy = false; if(rdOpenNow()) mpLayers(); });
+}
+/* one hour: dBZ bytes -> radar colours, rows respaced for Mercator (as the wind wash) */
+function frFrame(fr, m){
+  const g = m.grid, k = m.dbz.k || 3, lo = m.dbz.min || 5;
+  return fetch(WM_URL + fr.file).then(r => r.ok ? r.blob() : Promise.reject("HTTP " + r.status))
+    .then(b => wmPixels(b, g)).then(d => {
+      const W = g.nx, H = Math.round(g.ny*1.3), yN = wmMerc(g.north), yS = wmMerc(g.south);
+      const c = document.createElement("canvas"); c.width = W; c.height = H;
+      const x = c.getContext("2d"), img = x.createImageData(W, H), o = img.data;
+      for(let r = 0; r < H; r++){
+        const lat = wmLat(yN + (yS - yN)*(r + 0.5)/H), j = Math.min(g.ny - 1, Math.max(0, Math.round((g.north - lat)/g.step)));
+        for(let i = 0, q = r*W*4, s = j*W*4; i < W; i++, q += 4, s += 4){
+          const dbz = d[s]/k;
+          if(dbz < lo || !d[s + 2]) continue;
+          const rgb = FR_RGB[Math.min(FR_RGB.length - 1, Math.floor((dbz - 5)/5))];
+          o[q] = rgb[0]; o[q + 1] = rgb[1]; o[q + 2] = rgb[2]; o[q + 3] = 255;
+        }
+      }
+      x.putImageData(img, 0, 0);
+      fr.url = c.toDataURL();
+    }).catch(e => { fr.err = String(e); });
+}
+/* the forecast hour for a time, on the map (or hidden); true when one shows */
+function frShow(t){
+  const M = rdMap; if(!M || !WM.styled) return false;
+  let k = -1;
+  if(frCan() && t > Date.now() + 15*60e3){
+    let bd = 1e15;
+    FR.frames.forEach((f, i) => { const dd = Math.abs(f.valid - t); if(f.url && dd < bd){ bd = dd; k = i; } });
+    if(bd > 90*60e3) k = -1;
+  }
+  if(k === FR.shown && (k < 0 || M.getLayer("frImg"))) return k >= 0;
+  FR.shown = k;
+  if(k >= 0){
+    const g = FR.man.grid, coords = [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]];
+    const src = M.getSource("frImg");
+    if(src) src.updateImage({ url: FR.frames[k].url, coordinates: coords });
+    else {
+      M.addSource("frImg", { type: "image", url: FR.frames[k].url, coordinates: coords });
+      const lab = M.getStyle().layers.find(l => l.type === "symbol");
+      M.addLayer({ id: "frImg", type: "raster", source: "frImg", paint: { "raster-opacity": 0.75, "raster-fade-duration": 0 } }, lab ? lab.id : undefined);
+      mapBorders(M);
+    }
+  }
+  if(M.getLayer("frImg")) M.setLayoutProperty("frImg", "visibility", k >= 0 ? "visible" : "none");
+  return k >= 0;
+}
+
+/* test hook (like njMap): forecast radar state, and a zoom for screenshots */
+window.njFR = { st: () => ({ shown: FR.shown, frames: FR.frames.filter(f => f.url).length, err: FR.err }), zoom: z => rdMap && rdMap.jumpTo({ zoom: z }) };
+
+/* -- the combined map's timeline (build 64) --
+   Slider 0..MP_NOW is the past (oldest radar frame to Now, snapped to the
+   frames), MP_NOW..MP_S is Now to the last wind hour. */
+function mpStart(){ return rdTimesF.length ? rdTimesF[0] : Date.now() - RD.N*RD.STEP; }
+function mpEnd(){
+  const F = WM.frames, now = Date.now(), R = (MP.on.wind || MP.on.pres) ? [] : frCan() ? FR.frames : [];
+  /* build 64: with only the radar on, the forecast radar's last hour */
+  if(R.length) return Math.max(now + 3600e3, R[R.length - 1].valid);
+  return Math.max(now + 3600e3, F.length ? F[F.length - 1].valid : now + 18*3600e3);
+}
+function mpT(v){
+  const now = Date.now();
+  if(v >= MP_NOW) return now + (mpEnd() - now)*(v - MP_NOW)/(MP_S - MP_NOW);
+  const t = mpStart() + (now - mpStart())*Math.max(0, v)/MP_NOW;
+  let best = now;
+  for(const f of rdTimesF) if(Math.abs(f - t) < Math.abs(best - t)) best = f;
+  return best;
+}
+function mpV(t){
+  const now = Date.now();
+  if(t >= now) return MP_NOW + (MP_S - MP_NOW)*Math.min(1, (t - now)/(mpEnd() - now));
+  const a = mpStart();
+  return now > a ? Math.max(0, MP_NOW*(t - a)/(now - a)) : 0;
+}
+/* where a time falls between the forecast hours (0 = first hour). build 64:
+   before the first hour the map holds it - HRRR's run starts an hour or two
+   before Now, so the past part mostly gets the model's own hours */
+function wmTAt(ms){
+  const F = WM.frames;
+  if(!F.length || ms <= F[0].valid) return 0;
+  for(let k = 1; k < F.length; k++) if(ms <= F[k].valid) return k - 1 + (ms - F[k - 1].valid)/(F[k].valid - F[k - 1].valid);
+  return F.length - 1;
+}
+/* the radar frame at a time: the newest one not after it; past Now it fades out */
+function mpFrame(t){
+  const fut = frShow(t);                                  // build 64: the forecast hour past Now
+  if(!rdMap || !MP.on.radar || !rdTimesF.length) return;
+  let i = 0;
+  for(let k = 0; k < rdTimesF.length; k++) if(rdTimesF[k] <= t + 1) i = k;
+  const now = Date.now(), op = fut ? 0 : t > now ? Math.max(0, 1 - (t - now)/(45*60e3)) : 1;
+  const key = i + "|" + op.toFixed(2);
+  if(key === MP.fk) return;
+  MP.fk = key;
+  for(let k = 0; k < RD.N; k++) if(rdMap.getLayer("rad" + k)) rdMap.setPaintProperty("rad" + k, "raster-opacity", k === i ? 0.85*op : 0);
+}
+function mpTime(){
+  if(!rdEl) return;
+  const t = mpT(MP.v), now = Date.now();
+  $("rdSlide").value = Math.round(MP.v);
+  mpFrame(t);
+  if(WM.frames.length) WM.t = wmTAt(t);
+  /* build 64: always with minutes, in a fixed-width label (Aaran, Dec 1); the
+     future in half hours, as the wind blends between its hours */
+  $("rdTimeF").textContent = Math.abs(MP.v - MP_NOW) < 0.5 || (t > now && t - now < 15*60e3) ? "Now"
+    : wmClock(t < now ? t : Math.round(t/(30*60e3))*30*60e3);
+  $("frBadge").hidden = FR.shown < 0;
+  mpHere(); mpNote(); wmIso();
+}
+function mpPlayStep(ms){
+  const sp = rdSpd(), fut = MP.on.wind || MP.on.pres || frCan();
+  const v0 = MP.on.radar ? 0 : MP_NOW, v1 = fut ? MP_S : MP_NOW;
+  if(MP.v >= v1 - 0.01){
+    /* a pause at the end, then round again */
+    if((MP.hold += ms) < sp.end) return;
+    MP.hold = 0; MP.acc = 0; MP.v = v0; mpTime(); return;
+  }
+  if(MP.v < MP_NOW - 0.01){
+    /* the past: one radar frame per step, as the radar loop always went */
+    if((MP.acc += ms) < sp.f) return;
+    MP.acc = 0;
+    const t = mpT(MP.v), nx = rdTimesF.find(f => f > t + 1);
+    MP.v = nx != null ? mpV(nx) : MP_NOW;
+  } else {
+    /* the future: 3 hours every 2 s at Normal (as the wind map went), blended */
+    MP.v = Math.min(v1, mpV(mpT(MP.v) + ms*5400*(500/sp.f)));
+  }
+  mpTime();
+}
+function mpSetPlay(on){
+  MP.play = !!on; MP.acc = 0; MP.hold = 0;
+  if(rdEl) $("rdPlay").textContent = MP.play ? "❚❚" : "▶";
+  /* build 64: play runs from where the slider is; from the end it starts over */
+  if(MP.play){
+    const v0 = MP.on.radar ? 0 : MP_NOW, v1 = MP.on.wind || MP.on.pres || frCan() ? MP_S : MP_NOW;
+    if(MP.v >= v1 - 0.01){ MP.v = v0; mpTime(); }
+  }
+  wmRun();
+}
+/* the place, at its own zoom; the whole lower 48 when the wind or pressure is
+   on and the place is outside it */
+function mpHome(ease){
   if(!rdMap) return;
-  rdShowFrame(rdMap, rdI); $("rdSlide").value = rdI;
-  $("rdTimeF").textContent = rdTimesF[rdI] ? rdClock(rdTimesF[rdI]) : "";
+  const z = MP.on.radar ? 7 : 5;
+  /* build 64: wind and pressure now cover the world (GFS outside the lower 48) */
+  const go = { center: [PLACE.lng, PLACE.lat], zoom: ease ? Math.max(rdMap.getZoom(), z) : z };
+  ease ? rdMap.easeTo(go) : rdMap.jumpTo(go);
 }
-function rdSetPlay(on){
-  rdPlay = on; clearTimeout(rdT);
-  if(rdEl) $("rdPlay").textContent = on ? "❚❚" : "▶";
-  if(on){ const tick = () => { const v = rdSpd(); rdI = (rdI + 1) % RD.N; rdFrame(); rdT = setTimeout(tick, rdI === RD.N - 1 ? v.end : v.f); }; rdT = setTimeout(tick, rdSpd().f); }
+/* build 64: put the chosen layers on the map, with the title line, the one
+   legend and the sources. Radar owns the colour when it's on: the wind's
+   colour wash goes and its streaks turn white and thinner */
+function mpLayers(){
+  if(!rdEl) return;
+  const M = rdMap, on = MP.on, vis = x => x ? "visible" : "none";
+  if(M && WM.styled){
+    for(let k = 0; k < RD.N; k++) if(M.getLayer("rad" + k)) M.setLayoutProperty("rad" + k, "visibility", vis(on.radar));
+    if(M.getLayer("wmTint")) M.setLayoutProperty("wmTint", "visibility", vis(on.wind && !on.radar));
+  }
+  frLoad();
+  WM.pres = on.pres;
+  const pk = on.wind + "|" + on.radar;                       // particles are re-seeded only when their look changes
+  if(WM.cv && pk !== MP.pk){ MP.pk = pk; WM.cv.style.display = on.wind ? "" : "none"; if(WM.map && WM.map.loaded()) wmView(); }
+  const L = RD.layers.find(x => x.id === RD.layer) || RD.layers[0];
+  $("rdLayName").textContent = [on.radar && (L.id === "bref" ? "Radar" : "Radar: " + L.name), on.wind && "Wind", on.pres && "Pressure"].filter(Boolean).join(" · ");
+  /* one legend: radar's when it's on, else the wind speeds */
+  $("rdLeg").innerHTML = on.radar && L.dbz ? '<div class="rdBar">' + RD_LEG.map(c => '<i style="background:' + c + '"></i>').join("") +
+    '</div><div class="rdLk"><span>Light</span><span>Moderate</span><span>Heavy</span><span>Severe</span></div>' : "";
+  $("wmLeg").hidden = !(on.wind && !on.radar);
+  if(!$("wmLeg").hidden){
+    const unit = spdUnit(), step = unit === "mph" ? 10 : unit === "km/h" ? 20 : 5;
+    $("wmBar").style.background = "linear-gradient(90deg," + WM_COL.map(([s, c]) => "rgb(" + c.join(",") + ") " + (s/WM_TOP*100).toFixed(1) + "%").join(",") + ")";
+    let ticks = "";
+    for(let v = 0; wmMS(WM_TOP) - v > step*0.4; v += step) ticks += '<span style="left:' + (v/wmMS(1)/WM_TOP*100).toFixed(1) + '%">' + v + '</span>';
+    $("wmTicks").innerHTML = ticks + '<span class="u">' + esc(unit) + '</span>';
+  }
+  /* the sources of what's on */
+  const m = WM.man, src = [];
+  if(on.radar) src.push("Radar: NOAA/NWS");
+  if(frCan()) src.push("Forecast radar: NOAA HRRR, run " + wmClock(Date.parse(FR.man.run)));
+  if(on.wind || on.pres) src.push((on.wind && on.pres ? "Wind & pressure" : on.wind ? "Wind" : "Pressure") + ": " + (m && m.source || "NOAA HRRR") + (m ? ", run " + wmClock(Date.parse(m.run)) : ""));
+  $("rdAttr").textContent = src.concat("Map: OpenFreeMap, © OpenStreetMap").join(" · ");
+  mpTime(); wmRun();
 }
+/* build 64: one readout at the place, at the slider's time - the wind and the
+   pressure when they're on (NOAA's radar gives no value at a point, so none) */
+function mpHere(){
+  const on = MP.on, parts = [];
+  if((on.wind || on.pres) && WM.man && wmField()){
+    if(on.wind && wmAt(PLACE.lng, PLACE.lat, WM_O)){
+      const v = Math.round(wmMS(Math.hypot(WM_O[0], WM_O[1]))), from = (Math.atan2(-WM_O[0], -WM_O[1])*180/Math.PI + 360) % 360;
+      parts.push(v < 1 ? "Calm" : v + " " + spdUnit() + " from the " + compassWords(from));
+    }
+    const g = WM.man.grid, lngW = g.wrap ? ((PLACE.lng - g.west) % 360 + 360) % 360 + g.west : PLACE.lng;
+    const i = Math.round((lngW - g.west)/g.step) % (g.wrap ? g.nx : 1e9), j = Math.round((g.north - PLACE.lat)/g.step);
+    const p = on.pres && WM.fp && i >= 0 && j >= 0 && i < g.nx && j < g.ny ? WM.fp[j*g.nx + i] : NaN;
+    if(p === p) parts.push(CONFIG.units === "imperial" ? (p*0.02953).toFixed(2) + " in" : Math.round(p) + " hPa");
+  }
+  $("wmHere").textContent = parts.length ? placeName(PLACE) + ": " + parts.join(" · ") : "";
+}
+function mpNote(){
+  if(!rdEl) return;
+  const on = MP.on, m = WM.man, n = [];
+  if(on.radar){ const r = rdNoteText(); if(r) n.push(r); }
+  if(on.wind || on.pres){
+    if(!m && WM.err) n.push("The wind map is unavailable right now. Njord keeps checking.");
+    /* GFS runs every 6 h and lands ~4 h later, so its runs are older when fine */
+    else if(m && Date.now() - Date.parse(m.run) > (m.grid && m.grid.wrap ? 14 : 8)*3600e3) n.push("The newest wind forecast is from " + wmClock(Date.parse(m.run)) + ". NOAA's model runs are behind.");
+    if(on.pres && m && !m.pres) n.push("Pressure isn't in this wind forecast yet. It comes with the next model run.");
+    if(!m && !WM.err) n.push("Loading the wind forecast…");
+  } else if(on.radar && MP.v > MP_NOW + 0.5 && !frCan()) n.push("Radar shows the past.");
+  if(FR.shown >= 0) n.push("Past Now this is a model's forecast, not a radar scan. Storms can be off by miles and hours.");
+  const t = n.join(" ");
+  if(t === MP.note) return;
+  MP.note = t; $("rdNoteF").textContent = t; $("rdNoteF").hidden = !t;
+}
+/* build 64: new radar frames and a newer wind run while the map stays open */
+setInterval(() => {
+  if(!rdOpenNow()) return;
+  wmLoad();
+  if(rdMap && WM.styled && rdTimes()[RD.N - 1] !== rdTimesF[RD.N - 1]) rdLoadFrames(); else mpTime();
+}, 60e3);
 
 setInterval(() => render(false), 1000);
 
