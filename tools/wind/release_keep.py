@@ -4,6 +4,7 @@
 The wind-latest release holds two models side by side:
   wind-YYYYMMDDHH-fFF.png  + manifest.json         (NOAA HRRR, lower 48)
   gwind-YYYYMMDDHH-fFF.png + global-manifest.json  (NOAA GFS, worldwide)
+  rad-YYYYMMDDHH-fFF.png   + radar-manifest.json   (NOAA HRRR forecast radar)
 Each model keeps its newest KEEP runs (apps may still hold the manifest
 before); this only ever names hour files of the one model asked for, never
 the other model's files and never a manifest.
@@ -27,7 +28,7 @@ def stale(names, prefix, keep=2):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("wind", "gwind"):
+    if len(sys.argv) < 2 or sys.argv[1] not in ("wind", "gwind", "rad"):
         sys.exit(__doc__)
     keep = int(sys.argv[2]) if len(sys.argv) > 2 else 2
     for n in stale(sys.stdin.read().split(), sys.argv[1], keep):
