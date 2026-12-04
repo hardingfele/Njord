@@ -1,20 +1,36 @@
-name: Air quality data (Copernicus CAMS) - test
+name: Air quality data (Copernicus CAMS)
 
-# Step 1 (build 67): a test fetch from the Copernicus Atmosphere Data Store, to
-# see queue time, file sizes and variable names before the app side is designed.
-# Publishes nothing. Runs on pushes to the "cams" branch, or by hand.
+# Build 67: air quality (estimated US AQI) worldwide and pollen for Europe, from
+# the Copernicus Atmosphere Monitoring Service's 00 UTC forecasts (Atmosphere
+# Data Store, key in the ADS_KEY secret). tools/cams/cams_aq.py writes two
+# cell-major .bin files (read one cell at a time by Njord's Cloudflare relay,
+# /aq?lat=&lon=), map pictures per 3 hours and aq-manifest.json, all on the
+# fixed release "aq-latest". New files go up first, then the manifest, then
+# runs older than the one before are removed.
+# CAMS's 00 UTC run is usually in the store by mid-morning UTC; the second
+# daily time catches a late one (nothing new = exits early).
 on:
+  schedule:
+    - cron: "41 10 * * *"
+    - cron: "41 14 * * *"
   push:
     branches: [cams]
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: aq-data
+  cancel-in-progress: false
 
 jobs:
-  fetch:
+  aq:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: aq-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -22,7 +38,60 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: pip install --quiet "cdsapi>=0.7.4" numpy xarray netCDF4
-      - name: Test fetch
+      - name: Self-test
+        run: python tools/cams/test_cams_aq.py
+      - name: What's published now
+        id: now
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          run=$(curl -fsSL "$base/aq-manifest.json" 2>/dev/null | python -c "import json,sys; r=json.load(sys.stdin)['run']; print(r[0:4]+r[5:7]+r[8:10]+r[11:13])" 2>/dev/null || true)
+          echo "published CAMS run: ${run:-none}"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Fetch and convert
+        id: build
         env:
           ADS_KEY: ${{ secrets.ADS_KEY }}
-        run: python tools/cams/fetch_test.py
+        run: |
+          set +e
+          python tools/cams/cams_aq.py out ${{ steps.now.outputs.run && format('--skip-run {0}', steps.now.outputs.run) || '' }}
+          code=$?
+          set -e
+          rm -rf out/_work
+          if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ $code -ne 0 ]; then echo "::error::No CAMS run could be fetched - the release keeps the last one."; exit 1; fi
+          echo "new=true" >> "$GITHUB_OUTPUT"
+          ls -l out | head -8; du -sh out
+      - name: Publish to the aq-latest release
+        if: steps.build.outputs.new == 'true'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Air quality data (Copernicus CAMS)" --prerelease \
+              --notes "Daily Copernicus Atmosphere Monitoring Service air quality and pollen for Njord Weather. Generated using Copernicus Atmosphere Monitoring Service information. Replaced automatically by .github/workflows/cams.yml - don't edit by hand."
+          fi
+          gh release upload "$TAG" out/*.bin out/*.png --clobber
+          gh release upload "$TAG" out/aq-manifest.json --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name' | python tools/cams/release_keep_aq.py | while read -r a; do
+            echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
+          done
+      - name: Check one cell can be read on its own (what the relay does)
+        if: steps.build.outputs.new == 'true'
+        run: |
+          sleep 3
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          curl -fsSL "$base/aq-manifest.json" -o m.json
+          python - <<'PY'
+          import json, subprocess, struct
+          m = json.load(open("m.json")); T = len(m["steps"])
+          base = "https://github.com/hardingfele/Njord/releases/download/aq-latest/"
+          for name, (la, lo) in {"Brussels": (50.85, 4.35), "Tromso": (69.65, 18.96), "Willmar MN": (45.12, -95.04), "Delhi": (28.61, 77.21)}.items():
+              for key in ("europe", "world"):
+                  g = m[key]
+                  r = round((g["north"] - la) / g["step"]); c = round((lo - g["west"]) / g["step"])
+                  if 0 <= r < g["ny"] and 0 <= c < g["nx"]: break
+              n = T * g["bytes"]; off = (r * g["nx"] + c) * n
+              b = subprocess.run(["curl", "-fsSL", "-r", f"{off}-{off + n - 1}", base + g["file"]], capture_output=True).stdout
+              assert len(b) == n, f"{name}: range read gave {len(b)} bytes, expected {n}"
+              v = [struct.unpack_from("<H", b, i * g["bytes"])[0] for i in range(T)]
+              aqi = [x & 511 if x != 0xFFFF else None for x in v]
+              print(f"{name} ({key}): AQI next steps {aqi[:8]}")
+          PY
