@@ -159,15 +159,50 @@ def sample(grid, field, lats, lons):
 
 
 def aqi_rgba(aqi):
+    """EPA colours; Good (0-50) is left see-through, so the map shows where the
+    air is worse rather than painting the world green"""
     h, w = aqi.shape
     rgba = np.zeros((h, w, 4), dtype=np.uint8)
     lo = -1
     for top, col in AQI_COL:
         m = np.isfinite(aqi) & (aqi > lo) & (aqi <= top)
-        rgba[m, :3] = col
-        rgba[m, 3] = 70 if top == 50 else 150          # Good stays faint, the rest shows
+        if top > 50:
+            rgba[m, :3] = col
+            rgba[m, 3] = 140
         lo = top
     return rgba
+
+
+def land_mask(w, h, path):
+    """True on land in the map picture (Natural Earth outlines from the app's
+    land.json, widened ~2 px so coastal towns stay in). Sea-salt particles
+    made the open oceans read "Moderate"; the map is for people on land."""
+    from PIL import Image, ImageDraw, ImageFilter
+    y0, y1 = merc_y(MAP_N), merc_y(MAP_S)
+    im = Image.new("L", (w, h), 0)
+    dr = ImageDraw.Draw(im)
+    for ring in json.load(open(path)):
+        pts = []
+        for k in range(0, len(ring) - 1, 2):
+            lo, la = ring[k], max(min(ring[k + 1], 85.0), -85.0)
+            pts.append(((lo + 180) / 360 * w, (merc_y(la) - y0) / (y1 - y0) * h))
+        if len(pts) > 2:
+            dr.polygon(pts, fill=255)
+    im = im.filter(ImageFilter.MaxFilter(5))
+    return np.asarray(im) > 0
+
+
+def blend_europe(world_v, europe_v, lats, lons, egrid, ramp=3.0):
+    """Europe's finer grid inside its box, faded into the world grid over the
+    last `ramp` degrees so the box edge doesn't show (the two models differ)"""
+    east = egrid["west"] + egrid["step"] * (egrid["nx"] - 1)
+    south = egrid["north"] - egrid["step"] * (egrid["ny"] - 1)
+    d = np.minimum.outer(np.minimum(lats - south, egrid["north"] - lats),
+                         np.minimum(lons - egrid["west"], east - lons))
+    wt = np.clip(d / ramp, 0, 1)
+    both = np.isfinite(world_v) & np.isfinite(europe_v)
+    out = np.where(both, wt * europe_v + (1 - wt) * world_v, world_v)
+    return np.where(np.isfinite(out), out, europe_v)
 
 
 def pollen_rgba(lv):
@@ -274,7 +309,10 @@ def europe_fields(eu):
     return f, grid
 
 
-def build(run, W, wgrid, E, egrid, out):
+LAND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "land.json")
+
+
+def build(run, W, wgrid, E, egrid, out, land=LAND):
     tag = run.strftime("%Y%m%d%H")
     T = len(STEPS)
     for name, F in (("world", W), ("europe", E)):
@@ -295,15 +333,16 @@ def build(run, W, wgrid, E, egrid, out):
     w, h = map_size()
     lats = merc_rows(h)
     lons = -180 + (np.arange(w) + 0.5) * 360.0 / w
+    on_land = land_mask(w, h, land)
     maps = []
     for s, f in enumerate(STEPS):
-        a = sample(wgrid, wa[s], lats, lons)
-        e = sample(egrid, ea[s], lats, lons)
-        a = np.where(np.isfinite(e), e, a)                       # Europe's finer grid wins inside it
+        a = blend_europe(sample(wgrid, wa[s], lats, lons), sample(egrid, ea[s], lats, lons), lats, lons, egrid)
+        a = np.where(on_land, a, np.nan)
         with open(os.path.join(out, "aqm-%s-f%02d.png" % (tag, f)), "wb") as fh:
             fh.write(png(aqi_rgba(a)))
         lv = np.max(np.stack([np.where(x == 15, 0, x) for x in (pollen_level(E[p][s], KIND[p]) for p in POLLEN)]), axis=0)
         pl = sample(egrid, lv.astype(np.float64), lats, lons)
+        pl = np.where(on_land, pl, np.nan)
         with open(os.path.join(out, "pol-%s-f%02d.png" % (tag, f)), "wb") as fh:
             fh.write(png(pollen_rgba(np.where(np.isfinite(pl), pl, 0).astype(np.uint8))))
         maps.append({"f": f, "valid": iso(run + dt.timedelta(hours=f)),

@@ -44,7 +44,22 @@ f = np.full((451, 900), np.nan); f[100, 450] = 120
 s = C.sample(grid, f, np.array([50.0]), np.array([0.0]))
 eq(float(s[0, 0]), 120.0, "nearest-cell sample")
 rgba = C.aqi_rgba(np.array([[np.nan, 20, 120]]))
-eq(rgba[0, 0, 3], 0, "no data is see-through"); eq(tuple(rgba[0, 2, :3]), (255, 126, 0), "120 is orange")
+eq(rgba[0, 0, 3], 0, "no data is see-through"); eq(rgba[0, 1, 3], 0, "Good is see-through")
+eq(tuple(rgba[0, 2, :3]), (255, 126, 0), "120 is orange")
+# Europe fades into the world grid at its edge (no visible box)
+eg = {"west": -25.0, "north": 72.0, "step": 0.1, "nx": 701, "ny": 421}
+la = np.array([50.0]); lo = np.array([-25.0, -24.0, -20.0, 0.0, 50.0])
+bl = C.blend_europe(np.full((1, 5), 100.0), np.array([[40.0, 40.0, 40.0, 40.0, np.nan]]), la, lo, eg)
+eq([round(float(x)) for x in bl[0]], [100, 80, 40, 40, 100], "blend at Europe's west edge")
+# land mask: Brussels on land, mid-Atlantic not
+try:
+    lm = C.land_mask(w, h, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "land.json"))
+    def px(la_, lo_):
+        y0, y1 = C.merc_y(C.MAP_N), C.merc_y(C.MAP_S)
+        return lm[int((C.merc_y(la_) - y0) / (y1 - y0) * h), int((lo_ + 180) / 360 * w)]
+    eq((bool(px(50.85, 4.35)), bool(px(45.12, -95.04)), bool(px(35.0, -40.0))), (True, True, False), "land mask")
+except ImportError:
+    print("(Pillow not installed: land mask not tested)")
 png = C.png(rgba)
 eq(png[:8], b"\x89PNG\r\n\x1a\n", "png header")
 
