@@ -40,14 +40,22 @@ def show(dsets):
             a = ds[v]
             print(f"  {v}: {a.attrs.get('long_name', '')} [{a.attrs.get('units', '')}] dims={a.dims}")
         lat = next(n for n in ds.coords if "lat" in n); lon = next(n for n in ds.coords if "lon" in n)
+        LA = np.asarray(ds[lat]); LO = np.asarray(ds[lon])
+        print(f"  lat {LA[0]:.2f}..{LA[-1]:.2f}, lon {LO[0]:.2f}..{LO[-1]:.2f} (first..last)")
         for pn, (la, lo) in POINTS.items():
-            lo2 = lo % 360 if float(ds[lon].max()) > 180 else lo
-            if not (float(ds[lat].min()) <= la <= float(ds[lat].max())): continue
-            p = ds.sel({lat: la, lon: lo2}, method="nearest")
-            vals = {v: np.round(np.asarray(p[v]).ravel()[:3].astype(float), 2).tolist() for v in ds.data_vars}
+            if not (LA.min() - 0.5 <= la <= LA.max() + 0.5): continue
+            dlo = np.abs(((LO - lo) + 180) % 360 - 180)            # works for -180..180 and 0..360
+            if dlo.min() > 1: continue
+            i, j = int(np.abs(LA - la).argmin()), int(dlo.argmin())
+            vals = {}
+            for v in ds.data_vars:
+                a = ds[v]
+                if lat not in a.dims: continue
+                x = np.asarray(a.isel({lat: i, lon: j})).ravel()
+                vals[v] = np.round(x[:4].astype(float), 2).tolist()
             print(f"  {pn}: first steps {vals}")
 
-today = dt.datetime.utcnow().date()
+today = dt.datetime.now(dt.timezone.utc).date()
 for back in (0, 1):
     day = (today - dt.timedelta(days=back)).isoformat()
     eu = get("Europe (air quality + pollen)", "cams-europe-air-quality-forecasts", {
