@@ -1,0 +1,28 @@
+name: Air quality data (Copernicus CAMS) - test
+
+# Step 1 (build 67): a test fetch from the Copernicus Atmosphere Data Store, to
+# see queue time, file sizes and variable names before the app side is designed.
+# Publishes nothing. Runs on pushes to the "cams" branch, or by hand.
+on:
+  push:
+    branches: [cams]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install --quiet "cdsapi>=0.7.4" numpy xarray netCDF4
+      - name: Test fetch
+        env:
+          ADS_KEY: ${{ secrets.ADS_KEY }}
+        run: python tools/cams/fetch_test.py
