@@ -78,6 +78,21 @@ def test_steps():
     assert len(E.STEPS) - 1 == 64
 
 
+def test_index_ranges():
+    lines = [
+        '{"type": "cf", "number": "0", "param": "tp", "_offset": 0, "_length": 100}',
+        '{"type": "cf", "number": "0", "param": "2t", "_offset": 100, "_length": 50}',
+        '{"type": "pf", "number": "1", "param": "tp", "_offset": 150, "_length": 100}',
+        '{"type": "pf", "number": "2", "param": "tp", "_offset": 250, "_length": 100}',
+        '{"type": "em", "param": "tp", "_offset": 350, "_length": 100}',
+        '{"type": "pf", "number": "3", "param": "tp", "_offset": 600, "_length": 10}', ""]
+    r, n = E.tp_ranges("\n".join(lines))
+    assert n == 4 and r == [(0, 99), (150, 349), (600, 609)], (n, r)
+    import datetime as dt
+    u = E.step_url("https://x", dt.datetime(2026, 12, 6, 12), 144, "index")
+    assert u == "https://x/20261206/12z/ifs/0p25/enfo/20261206120000-144h-enfo-ef.index", u
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

@@ -24,7 +24,7 @@ The phone never downloads the .bin: Njord's Cloudflare relay answers
 
 Credit (CC BY 4.0, required): "Contains modified ECMWF data (CC BY 4.0)".
 
-usage: ecmwf_pop.py OUT_DIR [--skip-run YYYYMMDDHH] [--source aws|ecmwf|azure]
+usage: ecmwf_pop.py OUT_DIR [--skip-run YYYYMMDDHH]
 Exit codes: 0 written, 3 nothing new, 1 failed.
 """
 import datetime as dt
@@ -97,41 +97,131 @@ def read_members(path):
     return out
 
 
+# ---- downloading -------------------------------------------------------------
+# ECMWF open data is on three mirrors with the same layout. Run 1 used the
+# ecmwf-opendata client against AWS and was throttled (HTTP 503) for an hour;
+# here each step's .index is read and only the tp fields are fetched with HTTP
+# range requests, several steps at once, with short retries that move on to
+# the next mirror.
+MIRRORS = ["https://ai4edataeuwest.blob.core.windows.net/ecmwf",
+           "https://data.ecmwf.int/forecasts",
+           "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"]
+UA = "NjordWeather/1.0 (https://longshiplabs.llc; contact@longshiplabs.llc)"
+
+
+def step_url(base, run, s, ext):
+    d, h = run.strftime("%Y%m%d"), run.strftime("%H")
+    return f"{base}/{d}/{h}z/ifs/0p25/enfo/{d}{h}0000-{s}h-enfo-ef.{ext}"
+
+
+def http(url, rng=None, timeout=60):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": UA, **({"Range": f"bytes={rng[0]}-{rng[1]}"} if rng else {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        if rng and r.status != 206:
+            raise IOError(f"range ignored ({r.status})")
+        return r.read()
+
+
+def tp_ranges(index_text):
+    """.index lines (JSON) -> merged (start, end) byte ranges of the tp fields of the control and
+    perturbed members, and how many fields that is."""
+    rs = []
+    for line in index_text.splitlines():
+        line = line.strip()
+        if not line: continue
+        e = json.loads(line)
+        if e.get("param") == "tp" and e.get("type") in ("cf", "pf"):
+            rs.append((int(e["_offset"]), int(e["_offset"]) + int(e["_length"]) - 1))
+    rs.sort()
+    merged = []
+    for a, b in rs:
+        if merged and a <= merged[-1][1] + 1: merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else: merged.append((a, b))
+    return merged, len(rs)
+
+
+def fetch_step(run, s, path, log=print):
+    """Download step s's tp fields into path. Tries each mirror, a few times each."""
+    import time
+    last = None
+    for attempt in range(6):
+        base = MIRRORS[attempt % len(MIRRORS)]
+        try:
+            idx = http(step_url(base, run, s, "index")).decode()
+            ranges, n = tp_ranges(idx)
+            if not n:
+                raise ValueError("no tp fields in the index")
+            with open(path, "wb") as f:
+                for a, b in ranges:
+                    f.write(http(step_url(base, run, s, "grib2"), (a, b), timeout=180))
+            return n
+        except Exception as e:
+            last = e
+            log(f"  step {s}: {base.split('/')[2]} failed ({e}); retrying")
+            time.sleep(min(30, 3 * (attempt + 1)))
+    raise IOError(f"step {s}: all mirrors failed ({last})")
+
+
+def newest_run(now=None):
+    """Newest 00/12 UTC run whose last step is on a mirror."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    t = now.replace(minute=0, second=0, microsecond=0)
+    t = t.replace(hour=12 if t.hour >= 12 else 0)
+    for _ in range(6):
+        for base in MIRRORS:
+            try:
+                http(step_url(base, t, STEPS[-1], "index"), timeout=30)
+                return t.replace(tzinfo=None)
+            except Exception:
+                pass
+        t -= dt.timedelta(hours=12)
+    raise IOError("no complete ensemble run found on any mirror")
+
+
 def main(argv):
     args = argv[1:]
     if not args:
         print(__doc__); return 1
     out_dir = args[0]
     skip = args[args.index("--skip-run") + 1] if "--skip-run" in args else ""
-    source = args[args.index("--source") + 1] if "--source" in args else "aws"
     os.makedirs(out_dir, exist_ok=True)
     work = os.path.join(out_dir, "_work"); os.makedirs(work, exist_ok=True)
 
-    from ecmwf.opendata import Client
-    client = Client(source=source)
-    run = client.latest(stream="enfo", type="pf", param="tp", step=STEPS[-1])
+    run = newest_run()
     run_id = run.strftime("%Y%m%d%H")
-    print(f"newest complete ensemble run: {run_id}")
+    print(f"newest complete ensemble run: {run_id}", flush=True)
     if run_id == skip:
         print("already published"); return 3
 
+    # 1. download every step, several at once (steps without tp, like 0, may be missing)
+    from concurrent.futures import ThreadPoolExecutor
+    import time
+    t0 = time.time()
+    paths = {s: os.path.join(work, f"tp-{s:03d}.grib2") for s in STEPS}
+    def get(s):
+        try:
+            return s, fetch_step(run, s, paths[s], log=lambda m: print(m, flush=True)), None
+        except Exception as e:
+            return s, 0, e
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        res = {s: (n, e) for s, n, e in ex.map(get, STEPS)}
+    size = sum(os.path.getsize(p) for p in paths.values() if os.path.exists(p))
+    print(f"downloaded {sum(1 for n, e in res.values() if n)} steps, {size / 1e9:.2f} GB in {time.time() - t0:.0f} s", flush=True)
+    bad = [s for s, (n, e) in res.items() if e is not None and s != 0]
+    if bad:
+        raise IOError(f"steps not downloaded: {bad} ({res[bad[0]][1]})")
+
+    # 2. count wet members window by window, in order
     windows, meta, prev, prev_step, members_seen = [], [], None, None, None
     for s in STEPS:
-        path = os.path.join(work, f"tp-{s:03d}.grib2")
-        cur = None
-        try:
-            client.retrieve(date=run.strftime("%Y%m%d"), time=run.hour, stream="enfo",
-                            type=["cf", "pf"], param="tp", step=s, target=path)
-            cur = read_members(path)
-        except Exception as e:
-            if s != 0:
-                raise
-            print(f"step 0 not available ({e}); it is all zeros by definition")
-        finally:
-            if os.path.exists(path): os.remove(path)
-        if cur is None:                                   # only ever step 0
+        path = paths[s]
+        if res[s][1] is not None:                         # only ever step 0: all zeros by definition
+            print(f"step 0 not available ({res[s][1]}); using zeros")
             prev, prev_step = "zeros", 0
             continue
+        cur = read_members(path)
+        os.remove(path)
         nums = sorted(cur)
         mat = np.stack([cur[k] for k in nums])
         if members_seen is None: members_seen = len(nums)
@@ -141,11 +231,11 @@ def main(argv):
                 raise ValueError(f"step {s}: {mat.shape[0]} members, previous step had {p.shape[0]}")
             w = pop_window(p, mat)
             windows.append(w.reshape(NY, NX))
-            t0, t1 = run + dt.timedelta(hours=prev_step), run + dt.timedelta(hours=s)
-            meta.append({"start": t0.strftime("%Y-%m-%dT%H:%MZ"), "end": t1.strftime("%Y-%m-%dT%H:%MZ")})
+            a, b = run + dt.timedelta(hours=prev_step), run + dt.timedelta(hours=s)
+            meta.append({"start": a.strftime("%Y-%m-%dT%H:%MZ"), "end": b.strftime("%Y-%m-%dT%H:%MZ")})
             ok = w[w != MISSING]
             print(f"  +{s:3d} h: {mat.shape[0]} members, cells with data {ok.size}, "
-                  f"share of cells at 50%+ {100 * (ok >= 50).mean():.1f}%")
+                  f"share of cells at 50%+ {100 * (ok >= 50).mean():.1f}%", flush=True)
         prev, prev_step = mat, s
 
     if len(windows) != len(STEPS) - 1:
