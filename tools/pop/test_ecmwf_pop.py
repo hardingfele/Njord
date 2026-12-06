@@ -93,6 +93,34 @@ def test_index_ranges():
     assert u == "https://x/20261206/12z/ifs/0p25/enfo/20261206120000-144h-enfo-ef.index", u
 
 
+def test_main_offline(tmp="/tmp/poptest"):
+    """The whole job with downloads faked: member 7 missing at one step, step 0 absent."""
+    import datetime as dt, json, shutil
+    shutil.rmtree(tmp, ignore_errors=True)
+    run = dt.datetime(2026, 12, 6, 12)
+    E.newest_run = lambda now=None: run
+    def fake_fetch(r, s, path, log=print):
+        if s == 0: raise IOError("no tp at step 0")
+        open(path, "w").write(str(s)); return 50
+    E.fetch_step = fake_fetch
+    def fake_read(path):
+        s = int(open(path).read())
+        # member k has accumulated k*0.01*s mm everywhere: wet in a window when k*0.01*dt >= 0.25
+        return {k: np.full(E.NY * E.NX, k * 0.01 * s, dtype=np.float32) for k in range(1, 51) if not (k == 7 and s == 30)}
+    E.read_members = fake_read
+    assert E.main(["x", tmp]) == 0
+    m = json.load(open(tmp + "/pop-manifest.json"))
+    assert len(m["windows"]) == 64 and m["windows"][0] == {"start": "2026-12-06T12:00Z", "end": "2026-12-06T15:00Z"}
+    b = open(tmp + "/" + m["file"], "rb").read()
+    assert len(b) == E.NY * E.NX * 64
+    v = list(b[:64])
+    # 3-h windows: wet when k*0.03 >= 0.25 -> k >= 9 -> 42 of 50 = 84 %; 6-h: k >= 5 -> 46/50 = 92 %
+    assert v[0] == 84 and v[48] == 92, v
+    # windows touching step 30 (27->30, 30->33) drop dry member 7: 42 wet of 49 = 86 %
+    assert v[9] == 86 and v[10] == 86 and v[8] == 84 and v[11] == 84, v[8:12]
+    assert m["members"] == 49
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

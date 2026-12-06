@@ -3,7 +3,8 @@
 
 Run by .github/workflows/pop.yml twice a day. Takes the newest ECMWF IFS
 ensemble run from ECMWF's free open data (CC BY 4.0, commercial use allowed):
-the 50 perturbed forecasts (the open data index carries no control-run tp),
+50 forecasts (on the 2026-12-06 test run the index carried no control-run tp;
+it is used whenever it is there),
 total precipitation, 0.25 deg.
 
 For each time window the chance of rain/snow is the share of the forecasts
@@ -223,13 +224,17 @@ def main(argv):
             continue
         cur = read_members(path)
         os.remove(path)
-        nums = sorted(cur)
+        # members are matched by number: one missing at a step is dropped for that window only
+        if prev is None or isinstance(prev, str):
+            nums = sorted(cur)
+        else:
+            nums = sorted(set(cur) & set(prev))
+            if len(nums) < 0.8 * len(prev):
+                raise ValueError(f"step {s}: only {len(nums)} members in common with the step before ({len(prev)})")
         mat = np.stack([cur[k] for k in nums])
         if members_seen is None: members_seen = len(nums)
         if prev is not None:
-            p = np.zeros_like(mat) if isinstance(prev, str) else prev
-            if p.shape != mat.shape:
-                raise ValueError(f"step {s}: {mat.shape[0]} members, previous step had {p.shape[0]}")
+            p = np.zeros_like(mat) if isinstance(prev, str) else np.stack([prev[k] for k in nums])
             w = pop_window(p, mat)
             windows.append(w.reshape(NY, NX))
             a, b = run + dt.timedelta(hours=prev_step), run + dt.timedelta(hours=s)
@@ -237,7 +242,8 @@ def main(argv):
             ok = w[w != MISSING]
             print(f"  +{s:3d} h: {mat.shape[0]} members, cells with data {ok.size}, "
                   f"share of cells at 50%+ {100 * (ok >= 50).mean():.1f}%", flush=True)
-        prev, prev_step = mat, s
+        members_seen = min(members_seen, len(nums))
+        prev, prev_step = cur, s
 
     if len(windows) != len(STEPS) - 1:
         raise ValueError(f"only {len(windows)} windows of {len(STEPS) - 1}")
