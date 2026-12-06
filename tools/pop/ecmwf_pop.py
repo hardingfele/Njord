@@ -3,9 +3,10 @@
 
 Run by .github/workflows/pop.yml twice a day. Takes the newest ECMWF IFS
 ensemble run from ECMWF's free open data (CC BY 4.0, commercial use allowed):
-51 forecasts (1 control + 50 perturbed), total precipitation, 0.25 deg.
+the 50 perturbed forecasts (the open data index carries no control-run tp),
+total precipitation, 0.25 deg.
 
-For each time window the chance of rain/snow is the share of the 51 forecasts
+For each time window the chance of rain/snow is the share of the forecasts
 with at least THRESH_MM of precipitation in that window:
 
   - every 3 hours to 144 h (6 days), then every 6 hours to 240 h (10 days)
@@ -98,13 +99,13 @@ def read_members(path):
 
 
 # ---- downloading -------------------------------------------------------------
-# ECMWF open data is on three mirrors with the same layout. Run 1 used the
+# ECMWF open data is on two mirrors with the same layout (Azure's copy stopped
+# allowing public reads - HTTP 409 - on the 2026-12-06 test run). Run 1 used the
 # ecmwf-opendata client against AWS and was throttled (HTTP 503) for an hour;
 # here each step's .index is read and only the tp fields are fetched with HTTP
 # range requests, several steps at once, with short retries that move on to
 # the next mirror.
-MIRRORS = ["https://ai4edataeuwest.blob.core.windows.net/ecmwf",
-           "https://data.ecmwf.int/forecasts",
+MIRRORS = ["https://data.ecmwf.int/forecasts",
            "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"]
 UA = "NjordWeather/1.0 (https://longshiplabs.llc; contact@longshiplabs.llc)"
 

@@ -2,7 +2,7 @@ name: Rain/snow chance (ECMWF ensemble)
 
 # Build 67: chance of rain/snow worldwide from ECMWF's open-data ensemble
 # (CC BY 4.0, commercial use allowed - credit "Contains modified ECMWF data").
-# tools/pop/ecmwf_pop.py counts how many of the 51 ensemble forecasts have
+# tools/pop/ecmwf_pop.py counts how many of the 50 ensemble forecasts have
 # 0.25 mm or more in each 3-hour window (6-hour after 6 days, to 10 days) and
 # writes one cell-major .bin (read one cell at a time by Njord's Cloudflare
 # relay, /pop?lat=&lon=) and pop-manifest.json, on the fixed release
