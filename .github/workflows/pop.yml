@@ -1,0 +1,95 @@
+name: Rain/snow chance (ECMWF ensemble)
+
+# Build 67: chance of rain/snow worldwide from ECMWF's open-data ensemble
+# (CC BY 4.0, commercial use allowed - credit "Contains modified ECMWF data").
+# tools/pop/ecmwf_pop.py counts how many of the 51 ensemble forecasts have
+# 0.25 mm or more in each 3-hour window (6-hour after 6 days, to 10 days) and
+# writes one cell-major .bin (read one cell at a time by Njord's Cloudflare
+# relay, /pop?lat=&lon=) and pop-manifest.json, on the fixed release
+# "pop-latest". New file first, then the manifest, then older runs removed.
+# The 00 and 12 UTC runs are on ECMWF's open data about 8 hours later.
+on:
+  schedule:
+    - cron: "23 9 * * *"
+    - cron: "23 21 * * *"
+  push:
+    branches: [pop]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pop-data
+  cancel-in-progress: false
+
+jobs:
+  pop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: pop-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install --quiet numpy "ecmwf-opendata>=0.3" "eccodes>=2.37"
+      - name: Self-test
+        run: |
+          python tools/pop/test_ecmwf_pop.py
+          python -c "import eccodes; print('eccodes', eccodes.codes_get_api_version())"
+      - name: What's published now
+        id: now
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          run=$(curl -fsSL "$base/pop-manifest.json" 2>/dev/null | python -c "import json,sys; r=json.load(sys.stdin)['run']; print(r[0:4]+r[5:7]+r[8:10]+r[11:13])" 2>/dev/null || true)
+          echo "published run: ${run:-none}"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Fetch and count
+        id: build
+        run: |
+          set +e
+          # a push (a code change) rebuilds the newest run; the timed runs skip a published one
+          python tools/pop/ecmwf_pop.py out ${{ github.event_name != 'push' && steps.now.outputs.run && format('--skip-run {0}', steps.now.outputs.run) || '' }}
+          code=$?
+          set -e
+          rm -rf out/_work
+          if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ $code -ne 0 ]; then echo "::error::No ECMWF run could be processed - the release keeps the last one."; exit 1; fi
+          echo "new=true" >> "$GITHUB_OUTPUT"
+          ls -l out; cat out/pop-manifest.json | head -c 600; echo
+      - name: Publish to the pop-latest release
+        if: steps.build.outputs.new == 'true'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Rain/snow chance (ECMWF ensemble)" --prerelease \
+              --notes "Chance of rain/snow for Njord Weather, from the ECMWF IFS ensemble open data. Contains modified ECMWF data (CC BY 4.0). Replaced automatically by .github/workflows/pop.yml - don't edit by hand."
+          fi
+          gh release upload "$TAG" out/*.bin --clobber
+          gh release upload "$TAG" out/pop-manifest.json --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name' | python tools/pop/release_keep_pop.py | while read -r a; do
+            echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
+          done
+      - name: Check one cell can be read on its own (what the relay does)
+        if: steps.build.outputs.new == 'true'
+        run: |
+          sleep 3
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          curl -fsSL "$base/pop-manifest.json" -o m.json
+          python - <<'PY'
+          import json, subprocess
+          m = json.load(open("m.json")); T = len(m["windows"])
+          base = "https://github.com/hardingfele/Njord/releases/download/pop-latest/"
+          for name, (la, lo) in {"Cologne": (50.94, 6.96), "Brussels": (50.85, 4.35), "Willmar MN": (45.12, -95.04),
+                                 "Tromso": (69.65, 18.96), "Singapore": (1.35, 103.82), "Fiji (date line)": (-17.8, 178.0)}.items():
+              r = round((m["north"] - la) / m["step"]); c = round((lo - m["west"]) / m["step"]) % m["nx"]
+              off = (r * m["nx"] + c) * T
+              b = subprocess.run(["curl", "-fsSL", "-r", f"{off}-{off + T - 1}", base + m["file"]], capture_output=True).stdout
+              assert len(b) == T, f"{name}: range read gave {len(b)} bytes, expected {T}"
+              v = list(b)
+              assert all(x <= 100 or x == 255 for x in v), f"{name}: bad values {v}"
+              print(f"{name}: chance next 24 h (3-h windows) {v[:8]}  days 7-10 (6-h) {v[48:52]}")
+          PY
