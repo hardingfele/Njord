@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Self-test for goes_sky.py (no network). Run by sky.yml before each run."""
+import math
+import os
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import goes_sky as g
+
+EAST = {"h": 35786023.0, "r_eq": 6378137.0, "r_pol": 6356752.31414, "lon_0": -75.0}
+
+# 1. the GOES-R PUG's worked example (Vol. 3, 4.2.8.1): 33.846162N 84.690932W -> x -0.024052, y 0.095340 rad
+x, y = g.latlon_to_xy(33.846162, -84.690932, EAST)
+assert abs(x - -0.024052) < 2e-6 and abs(y - 0.095340) < 2e-6, (x, y)
+
+# 2. the far side of the Earth can't be seen
+assert g.latlon_to_xy(45.0, 105.0, EAST) is None
+
+# 3. pixel lookup with a CONUS-like grid (values from the 2026-12-10 probe)
+m = {"proj": EAST, "ny": 300, "nx": 500, "x_offset": -0.10122, "x_scale": 0.00028, "y_offset": 0.1281, "y_scale": -0.00028}
+r, c = g.latlon_to_rc(45.12, -95.04, m)       # Willmar
+assert 0 <= r < 300 and 0 <= c < 500, (r, c)
+assert g.latlon_to_rc(69.65, 18.96, m) is None
+assert g.latlon_to_rc(-33.9, 18.4, m) is None   # Cape Town: outside the CONUS sector
+# north is up: Duluth is above Willmar, Denver to the left of it
+assert g.latlon_to_rc(46.79, -92.10, m)[0] < r
+assert g.latlon_to_rc(39.74, -104.99, m)[1] < c
+
+# 4. scan time from a file name
+assert g.scan_of("ABI-L2-CCLC/2026/344/02/OR_ABI-L2-CCLC-M6_G19_s20263440231173_e2026_c2026.nc") == "202612100231"
+assert g.scan_of("OR_ABI-L2-CCLC-M6_G19_s20260010000000_e.nc") == "202601010000"
+
+# 5. 3x3 mean ignores missing pixels; all-missing stays missing
+a = np.array([[0, 100, np.nan], [100, np.nan, np.nan], [np.nan, np.nan, np.nan]], dtype=np.float32)
+am = g.area_mean(a)
+assert abs(am[0, 0] - 200 / 3) < 1e-4, am      # 0, 100, 100 (the NaN is left out)
+assert math.isnan(am[2, 2]), am                 # its whole 3x3 is missing
+assert math.isnan(g.area_mean(np.full((3, 3), np.nan, dtype=np.float32))[1, 1])
+
+# 6. pack: 8 bytes per pixel, row-major, 255 for no data
+tcf = np.array([[0.0, 0.5], [1.0, np.nan]], dtype=np.float32)
+cf = np.full((5, 2, 2), np.nan, dtype=np.float32)
+cf[4] = [[0, 50], [100, np.nan]]
+dqf = np.array([[0, 1], [2, 255]], dtype=np.int16)
+b = g.pack(tcf, cf, dqf)
+assert len(b) == 2 * 2 * g.BPC
+px = [list(b[i * g.BPC:(i + 1) * g.BPC]) for i in range(4)]
+assert px[0][0] == 0 and px[1][0] == 50 and px[2][0] == 100 and px[3][0] == 255, px
+assert px[0][1] == 50 and px[3][1] == 50, px                  # 3x3 mean of 0, 50, 100
+assert px[0][2] == 255 and px[0][6] == 50, px                 # cf1 all missing; cf5 mean of 0, 50, 100
+assert [p[7] for p in px] == [0, 1, 2, 255], px
+
+print("goes_sky self-test OK")

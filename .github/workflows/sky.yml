@@ -1,18 +1,91 @@
 name: Satellite sky (GOES-19)
+
+# Build 72 (Aaran, 2026-12-09 - release blocker): automated airport stations see
+# cloud only below 12,000 ft, so a high deck reads CLR. GOES-19's Cloud Cover
+# Layers (ABI-L2-CCLC, NOAA open data, public domain) sees every layer, every 5 min
+# at 10 km. tools/sky/goes_sky.py turns the newest file into one cell-major .bin
+# (8 bytes per satellite pixel, read one pixel at a time by Njord's relay,
+# /sky?lat=&lon=) and sky-manifest.json on the fixed release "sky-latest".
+# New file first, then the manifest, then older scans removed (keeps 3).
+# Started every 10 min by the relay's cron (GitHub's own schedule is a backup;
+# it often doesn't fire). Move to Cloudflare with pop/cams/wind before go-live.
 on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
   push:
     branches: [sky]
   workflow_dispatch:
+
 permissions:
   contents: write
+
+concurrency:
+  group: sky-data
+  cancel-in-progress: false
+
 jobs:
   sky:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: sky-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install --quiet numpy netCDF4
-      - run: python tools/sky/probe.py
+          cache: pip
+          cache-dependency-path: tools/sky/requirements.txt
+      - name: Install
+        run: pip install --quiet -r tools/sky/requirements.txt
+      - name: Self-test
+        run: python tools/sky/test_goes_sky.py
+      - name: What's published now
+        id: now
+        run: |
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          scan=$(curl -fsSL "$base/sky-manifest.json" 2>/dev/null | python -c "import json,sys; print(json.load(sys.stdin)['file'][4:16])" 2>/dev/null || true)
+          echo "published scan: ${scan:-none}"
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+      - name: Fetch and pack
+        id: build
+        run: |
+          set +e
+          python tools/sky/goes_sky.py out ${{ steps.now.outputs.scan && format('--skip-scan {0}', steps.now.outputs.scan) || '' }}
+          code=$?
+          set -e
+          if [ $code -eq 3 ]; then echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ $code -ne 0 ]; then echo "::error::No GOES-19 scan could be processed - the release keeps the last one."; exit 1; fi
+          echo "new=true" >> "$GITHUB_OUTPUT"
+          ls -l out
+      - name: Publish to the sky-latest release
+        if: steps.build.outputs.new == 'true'
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Satellite sky (GOES-19)" --prerelease \
+              --notes "Cloud cover over North America for Njord Weather, from NOAA GOES-19 ABI L2 Cloud Cover Layers (public domain). Replaced automatically by .github/workflows/sky.yml - don't edit by hand."
+          fi
+          gh release upload "$TAG" out/*.bin --clobber
+          gh release upload "$TAG" out/sky-manifest.json --clobber
+          gh release view "$TAG" --json assets -q '.assets[].name' | python tools/sky/release_keep_sky.py 3 | while read -r a; do
+            echo "removing $a"; gh release delete-asset "$TAG" "$a" --yes || true
+          done
+      - name: Check one pixel can be read on its own (what the relay does)
+        if: steps.build.outputs.new == 'true'
+        run: |
+          sleep 3
+          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/sky-manifest.json" -o m.json
+          python - <<'PY'
+          import json, subprocess, sys
+          sys.path.insert(0, "tools/sky")
+          import goes_sky as g
+          m = json.load(open("m.json")); B = m["bytes_per_cell"]
+          base = "https://github.com/hardingfele/Njord/releases/download/sky-latest/"
+          for name, (la, lo) in {"Willmar MN": (45.12, -95.04), "Benson MN": (45.31, -95.60), "Denver": (39.74, -104.99)}.items():
+              r, c = g.latlon_to_rc(la, lo, m)
+              off = (r * m["nx"] + c) * B
+              b = subprocess.run(["curl", "-fsSL", "-r", f"{off}-{off + B - 1}", base + m["file"]], capture_output=True).stdout
+              assert len(b) == B, f"{name}: range read gave {len(b)} bytes, expected {B}"
+              print(name, dict(zip(m["fields"], list(b))))
+          PY

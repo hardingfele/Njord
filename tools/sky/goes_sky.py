@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Njord Weather - satellite sky over North America from GOES-19 (build 72).
+
+Why (Aaran, 2026-12-09): automated airport stations see cloud only below
+12,000 ft. Under a high deck they report CLR, and when NOAA's hourly sky
+cover misses the deck too, Njord said "Mainly Clear" under a full overcast.
+The satellite sees cloud tops at any height.
+
+Run by .github/workflows/sky.yml every ~10 minutes. Takes the newest GOES-19
+(GOES-East) ABI Level 2 Cloud Cover Layers file for the CONUS sector
+(ABI-L2-CCLC, NOAA open data on AWS, public domain): 10 km at nadir, a new
+scan every 5 minutes, on the satellite's own fixed grid (300 rows x 500
+columns). Variables used:
+
+  TCF        total cloud fraction 0..1
+  CF1..CF5   cloud fraction (%) between surface-5,000 ft, 5,000-10,000,
+             10,000-18,000, 18,000-24,000 and 24,000 ft-top (above sea level)
+  DQF        0 good, 1 degraded, 2 bad
+
+Writes into OUT_DIR:
+
+  sky-SCAN.bin        cell-major, row-major over the fixed grid: for each
+                      pixel BPC bytes:
+                        0 total cloud % at the pixel
+                        1 total cloud % over the 3x3 pixels around it (~30 km,
+                          about the sky a person sees)
+                        2..6 CF1..CF5 over the same 3x3
+                        7 DQF at the pixel
+                      255 = no data
+  sky-manifest.json   scan, file, grid (x/y scale and offset in radians) and
+                      the projection, so the relay can turn lat/lon into a pixel
+
+The phone never downloads the .bin: Njord's relay answers /sky?lat=&lon= with
+an 8-byte HTTP range read.
+
+usage: goes_sky.py OUT_DIR [--skip-scan YYYYMMDDHHMM]
+Exit codes: 0 written, 3 nothing new, 1 failed.
+"""
+import datetime as dt
+import json
+import math
+import os
+import re
+import sys
+import urllib.request
+
+import numpy as np
+
+BUCKET = "https://noaa-goes19.s3.amazonaws.com"
+PRODUCT = "ABI-L2-CCLC"
+MISSING = 255
+FIELDS = ["total", "total_area", "cf1", "cf2", "cf3", "cf4", "cf5", "dqf"]
+BPC = len(FIELDS)
+LAYERS_FT = [[0, 5000], [5000, 10000], [10000, 18000], [18000, 24000], [24000, None]]
+
+
+def list_keys(prefix, get=None):
+    get = get or (lambda u: urllib.request.urlopen(u, timeout=60).read().decode())
+    keys, token = [], None
+    while True:
+        u = f"{BUCKET}/?list-type=2&prefix={prefix}" + (f"&continuation-token={urllib.request.quote(token)}" if token else "")
+        x = get(u)
+        keys += re.findall(r"<Key>([^<]+)</Key>", x)
+        m = re.search(r"<NextContinuationToken>([^<]+)</NextContinuationToken>", x)
+        if not m:
+            return keys
+        token = m.group(1)
+
+
+def scan_of(key):
+    """OR_ABI-L2-CCLC-M6_G19_s20263440231173_... -> '202612100231' (scan start, UTC)."""
+    m = re.search(r"_s(\d{4})(\d{3})(\d{2})(\d{2})", key)
+    if not m:
+        return None
+    y, j, hh, mm = map(int, m.groups())
+    t = dt.datetime(y, 1, 1) + dt.timedelta(days=j - 1, hours=hh, minutes=mm)
+    return t.strftime("%Y%m%d%H%M")
+
+
+def newest_key(now=None, get=None):
+    now = now or dt.datetime.now(dt.timezone.utc)
+    for back in range(3):
+        t = now - dt.timedelta(hours=back)
+        keys = [k for k in list_keys(f"{PRODUCT}/{t:%Y}/{t:%j}/{t:%H}/", get) if k.endswith(".nc")]
+        if keys:
+            return sorted(keys, key=lambda k: scan_of(k) or "")[-1]
+    return None
+
+
+def area_mean(a):
+    """3x3 mean of a (ny, nx) float array with NaN for no data; NaN only where
+    the whole 3x3 is missing."""
+    ny, nx = a.shape
+    p = np.pad(a, 1, constant_values=np.nan)
+    stack = np.stack([p[dy:dy + ny, dx:dx + nx] for dy in range(3) for dx in range(3)])
+    ok = np.isfinite(stack)
+    n = ok.sum(axis=0)
+    s = np.where(ok, stack, 0).sum(axis=0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n > 0, s / np.maximum(n, 1), np.nan)
+
+
+def to_byte(a):
+    """0..100 float with NaN -> uint8 with 255 for no data."""
+    out = np.full(a.shape, MISSING, dtype=np.uint8)
+    ok = np.isfinite(a)
+    out[ok] = np.clip(np.rint(a[ok]), 0, 100).astype(np.uint8)
+    return out
+
+
+def pack(tcf, cf, dqf):
+    """tcf: (ny,nx) 0..1 float (NaN missing); cf: (5,ny,nx) 0..100 float (NaN
+    missing); dqf: (ny,nx) int with 255 missing -> cell-major bytes."""
+    planes = [to_byte(tcf * 100), to_byte(area_mean(tcf * 100))]
+    planes += [to_byte(area_mean(cf[i])) for i in range(5)]
+    planes.append(np.where((dqf >= 0) & (dqf <= 2), dqf, MISSING).astype(np.uint8))
+    return np.ascontiguousarray(np.stack(planes, axis=-1)).tobytes()
+
+
+def latlon_to_xy(lat, lon, p):
+    """GOES-R fixed-grid projection (PUG Vol. 3, section 4.2.8): lat/lon in
+    degrees -> scan angles (x, y) in radians, or None when the point can't be
+    seen from the satellite. Same math as the relay (worker.js skyPixel)."""
+    req, rpol, H = p["r_eq"], p["r_pol"], p["h"] + p["r_eq"]
+    e2 = 1 - (rpol * rpol) / (req * req)
+    phi, lam = math.radians(lat), math.radians(lon - p["lon_0"])
+    phic = math.atan((rpol * rpol) / (req * req) * math.tan(phi))
+    rc = rpol / math.sqrt(1 - e2 * math.cos(phic) ** 2)
+    sx = H - rc * math.cos(phic) * math.cos(lam)
+    sy = -rc * math.cos(phic) * math.sin(lam)
+    sz = rc * math.sin(phic)
+    if H * (H - sx) < sy * sy + (req * req) / (rpol * rpol) * sz * sz:
+        return None
+    x = math.asin(-sy / math.sqrt(sx * sx + sy * sy + sz * sz))
+    y = math.atan(sz / sx)
+    return x, y
+
+
+def latlon_to_rc(lat, lon, m):
+    """lat/lon -> (row, col) in the manifest's grid, or None outside it."""
+    xy = latlon_to_xy(lat, lon, m["proj"])
+    if xy is None:
+        return None
+    x, y = xy
+    c = round((x - m["x_offset"]) / m["x_scale"])
+    r = round((y - m["y_offset"]) / m["y_scale"])
+    if 0 <= r < m["ny"] and 0 <= c < m["nx"]:
+        return r, c
+    return None
+
+
+def read_file(path):
+    import netCDF4
+    with netCDF4.Dataset(path) as d:
+        d.set_auto_maskandscale(True)
+        tcf = np.ma.filled(d.variables["TCF"][:].astype(np.float32), np.nan)
+        cf = np.stack([np.ma.filled(d.variables[f"CF{i}"][:].astype(np.float32), np.nan) for i in range(1, 6)])
+        dqf = np.ma.filled(d.variables["DQF"][:].astype(np.int16), MISSING)
+        x_raw, y_raw = d.variables["x"][:], d.variables["y"][:]
+        pr = d.variables["goes_imager_projection"]
+        proj = {"h": float(pr.perspective_point_height), "r_eq": float(pr.semi_major_axis),
+                "r_pol": float(pr.semi_minor_axis), "lon_0": float(pr.longitude_of_projection_origin)}
+        # x/y as stored: value = raw*scale + offset; netCDF4 already applied it to x_raw/y_raw,
+        # so take the spacing and the first value from the decoded coordinates
+        xs = np.asarray(x_raw, dtype=np.float64)
+        ys = np.asarray(y_raw, dtype=np.float64)
+        grid = {"x_offset": float(xs[0]), "x_scale": float((xs[-1] - xs[0]) / (len(xs) - 1)),
+                "y_offset": float(ys[0]), "y_scale": float((ys[-1] - ys[0]) / (len(ys) - 1))}
+        start = d.getncattr("time_coverage_start")
+        end = d.getncattr("time_coverage_end")
+    return tcf, cf, dqf, proj, grid, start, end
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit(__doc__)
+    out = argv[1]
+    skip = argv[argv.index("--skip-scan") + 1] if "--skip-scan" in argv else None
+    os.makedirs(out, exist_ok=True)
+    key = newest_key()
+    if not key:
+        print("no GOES-19 CCLC file in the last 3 hours")
+        return 1
+    scan = scan_of(key)
+    print("newest:", key, "scan", scan)
+    if skip and scan == skip:
+        print("already published")
+        return 3
+    tmp = os.path.join(out, "_in.nc")
+    urllib.request.urlretrieve(f"{BUCKET}/{key}", tmp)
+    tcf, cf, dqf, proj, grid, start, end = read_file(tmp)
+    os.remove(tmp)
+    ny, nx = tcf.shape
+    fname = f"sky-{scan}.bin"
+    with open(os.path.join(out, fname), "wb") as f:
+        f.write(pack(tcf, cf, dqf))
+    man = {"scan": start, "scan_end": end, "file": fname, "ny": ny, "nx": nx, "bytes_per_cell": BPC,
+           "fields": FIELDS, "missing": MISSING, "layers_ft_msl": LAYERS_FT, **grid, "proj": proj,
+           "source": key, "satellite": "GOES-19 (GOES-East)", "product": "ABI L2 Cloud Cover Layers, CONUS",
+           "credit": "NOAA GOES-19"}
+    with open(os.path.join(out, "sky-manifest.json"), "w") as f:
+        json.dump(man, f)
+    valid = np.isfinite(tcf).mean() * 100
+    print(f"wrote {fname}: {ny}x{nx}, {valid:.0f}% of pixels with data, mean total cloud {np.nanmean(tcf) * 100:.0f}%")
+    for name, (la, lo) in {"Willmar MN": (45.12, -95.04), "Denver": (39.74, -104.99), "Miami": (25.76, -80.19),
+                           "Seattle": (47.61, -122.33), "Tromso (outside)": (69.65, 18.96)}.items():
+        rc = latlon_to_rc(la, lo, man)
+        if rc is None:
+            print(f"  {name}: outside")
+            continue
+        r, c = rc
+        v = [tcf[r, c] * 100] + [cf[i, r, c] for i in range(5)]
+        print(f"  {name}: pixel {r},{c} total {v[0]:.0f}% layers {[None if not np.isfinite(x) else int(x) for x in v[1:]]} dqf {dqf[r, c]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
