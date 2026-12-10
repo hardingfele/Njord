@@ -1,0 +1,18 @@
+name: Satellite sky (GOES-19)
+on:
+  push:
+    branches: [sky]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sky:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet numpy netCDF4
+      - run: python tools/sky/probe.py
