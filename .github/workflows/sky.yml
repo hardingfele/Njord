@@ -74,8 +74,8 @@ jobs:
       - name: Check one pixel can be read on its own (what the relay does)
         if: steps.build.outputs.new == 'true'
         run: |
-          sleep 3
-          curl -fsSL "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/sky-manifest.json" -o m.json
+          sleep 15
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/sky-manifest.json" -o m.json
           python - <<'PY'
           import json, subprocess, sys
           sys.path.insert(0, "tools/sky")
@@ -85,7 +85,7 @@ jobs:
           for name, (la, lo) in {"Willmar MN": (45.12, -95.04), "Benson MN": (45.31, -95.60), "Denver": (39.74, -104.99)}.items():
               r, c = g.latlon_to_rc(la, lo, m)
               off = (r * m["nx"] + c) * B
-              b = subprocess.run(["curl", "-fsSL", "-r", f"{off}-{off + B - 1}", base + m["file"]], capture_output=True).stdout
+              b = subprocess.run(["curl", "-fsSL", "--retry", "3", "--retry-all-errors", "-r", f"{off}-{off + B - 1}", base + m["file"]], capture_output=True).stdout
               assert len(b) == B, f"{name}: range read gave {len(b)} bytes, expected {B}"
               print(name, dict(zip(m["fields"], list(b))))
           PY

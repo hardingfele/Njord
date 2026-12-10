@@ -25,8 +25,13 @@ Writes into OUT_DIR:
                         1 total cloud % over the 3x3 pixels around it (~30 km,
                           about the sky a person sees)
                         2..6 CF1..CF5 over the same 3x3
-                        7 DQF at the pixel
+                        7 DQF at the pixel, + 128 when the total was estimated
+                          from the layers (see below)
                       255 = no data
+
+  TCF is often missing where the layers are not (first run, 2026-12-10 02:31 UTC,
+  evening: TCF on 63% of pixels; Willmar had none but CF4 72%). There the total is
+  the largest layer fraction - a floor, since layers can sit side by side.
   sky-manifest.json   scan, file, grid (x/y scale and offset in radians) and
                       the projection, so the relay can turn lat/lon into a pixel
 
@@ -111,9 +116,18 @@ def to_byte(a):
 def pack(tcf, cf, dqf):
     """tcf: (ny,nx) 0..1 float (NaN missing); cf: (5,ny,nx) 0..100 float (NaN
     missing); dqf: (ny,nx) int with 255 missing -> cell-major bytes."""
-    planes = [to_byte(tcf * 100), to_byte(area_mean(tcf * 100))]
+    with np.errstate(all="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            layer_max = np.nanmax(cf, axis=0)              # NaN where every layer is missing
+    est = ~np.isfinite(tcf) & np.isfinite(layer_max)
+    total = np.where(np.isfinite(tcf), tcf * 100, layer_max)
+    planes = [to_byte(total), to_byte(area_mean(total))]
     planes += [to_byte(area_mean(cf[i])) for i in range(5)]
-    planes.append(np.where((dqf >= 0) & (dqf <= 2), dqf, MISSING).astype(np.uint8))
+    q = np.where((dqf >= 0) & (dqf <= 2), dqf, MISSING).astype(np.int16)
+    q = np.where((q != MISSING) & est, q + 128, q)
+    planes.append(q.astype(np.uint8))
     return np.ascontiguousarray(np.stack(planes, axis=-1)).tobytes()
 
 
@@ -201,7 +215,8 @@ def main(argv):
     with open(os.path.join(out, "sky-manifest.json"), "w") as f:
         json.dump(man, f)
     valid = np.isfinite(tcf).mean() * 100
-    print(f"wrote {fname}: {ny}x{nx}, {valid:.0f}% of pixels with data, mean total cloud {np.nanmean(tcf) * 100:.0f}%")
+    anyl = np.isfinite(cf).any(axis=0).mean() * 100
+    print(f"wrote {fname}: {ny}x{nx}, TCF on {valid:.0f}% of pixels, layers on {anyl:.0f}%")
     for name, (la, lo) in {"Willmar MN": (45.12, -95.04), "Denver": (39.74, -104.99), "Miami": (25.76, -80.19),
                            "Seattle": (47.61, -122.33), "Tromso (outside)": (69.65, 18.96)}.items():
         rc = latlon_to_rc(la, lo, man)
@@ -210,7 +225,7 @@ def main(argv):
             continue
         r, c = rc
         v = [tcf[r, c] * 100] + [cf[i, r, c] for i in range(5)]
-        print(f"  {name}: pixel {r},{c} total {v[0]:.0f}% layers {[None if not np.isfinite(x) else int(x) for x in v[1:]]} dqf {dqf[r, c]}")
+        print(f"  {name}: pixel {r},{c} TCF {v[0]:.0f}% layers {[None if not np.isfinite(x) else int(x) for x in v[1:]]} dqf {dqf[r, c]}")
     return 0
 
 

@@ -52,4 +52,10 @@ assert px[0][1] == 50 and px[3][1] == 50, px                  # 3x3 mean of 0, 5
 assert px[0][2] == 255 and px[0][6] == 50, px                 # cf1 all missing; cf5 mean of 0, 50, 100
 assert [p[7] for p in px] == [0, 1, 2, 255], px
 
+# 7. no TCF but layers -> total is the largest layer, flagged with +128
+tcf = np.array([[np.nan, 0.2]], dtype=np.float32)
+cf = np.full((5, 1, 2), np.nan, dtype=np.float32); cf[3] = [[72, 10]]; cf[4] = [[44, 10]]
+b = g.pack(tcf, cf, np.array([[1, 0]], dtype=np.int16))
+assert b[0] == 72 and b[7] == 129 and b[8] == 20 and b[15] == 0, list(b)
+
 print("goes_sky self-test OK")
