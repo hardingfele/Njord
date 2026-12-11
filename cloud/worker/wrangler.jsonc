@@ -1,0 +1,31 @@
+{
+  // Njord data jobs on Cloudflare (2026-12): replaces the pop / cams / wind / sky
+  // schedules on GitHub Actions (GitHub's terms: Actions isn't for serving app data).
+  // A cron starts the container with JOB=<name>; it publishes to R2 bucket njord-data.
+  "name": "njord-data",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "triggers": {
+    "crons": [
+      "*/10 * * * *",     // sky  - GOES-19, new scan every 5 min (was every 10 min via the relay)
+      "25 * * * *",       // wind - HRRR + GFS + HRRR forecast radar
+      "23 9,21 * * *",    // pop  - ECMWF ensemble rain/snow chance
+      "41 10,14 * * *"    // cams - Copernicus air quality + pollen
+    ]
+  },
+  "vars": { "R2_BUCKET": "njord-data" },
+  // Workers Logs: on here - this Worker never sees a user request or location
+  "observability": { "enabled": true },
+  "containers": [
+    {
+      "class_name": "DataJob",
+      "image": "../Dockerfile",
+      "image_build_context": "../..",
+      // sized from the 2026-12-11 measurements (measure-jobs branch); change after real runs
+      "instance_type": "standard-1",
+      "max_instances": 4
+    }
+  ],
+  "durable_objects": { "bindings": [{ "class_name": "DataJob", "name": "DATA_JOB" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DataJob"] }]
+}
