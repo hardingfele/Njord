@@ -6,6 +6,8 @@ ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 RUN pip install numpy netCDF4 "eccodes>=2.37" pygrib "cdsapi>=0.7.4" xarray pillow boto3
 WORKDIR /app
 COPY tools/ tools/
+# cams draws the coastline mask from the web app's land outline
+COPY land.json land.json
 COPY cloud/run_job.py cloud/run_job.py
 # self-tests at build time: a broken tool never ships
 RUN python tools/sky/test_goes_sky.py && python tools/pop/test_ecmwf_pop.py && python tools/cams/test_cams_aq.py \
