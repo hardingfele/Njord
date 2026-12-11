@@ -21,7 +21,11 @@
       "class_name": "DataJob",
       "image": "../Dockerfile",
       "image_build_context": "../..",
-      // sized from the 2026-12-11 measurements (measure-jobs branch); change after real runs
+      // Sized from the 2026-12-11 measurements (GitHub runner, /usr/bin/time -v). Every job
+      // mostly waits on downloads: CPU per run sky 0.6 s, wind ~13 s (3 parts), cams ~11 s,
+      // pop ~94 s. Wall: sky 1.4 s, wind ~53 s, cams 2.5-3 min, pop 11-15 min. Peak memory:
+      // cams 2.2 GB (and ~1.1 GB of scratch disk), pop 1.3 GB, the rest under 330 MB.
+      // standard-1 (1/2 vCPU, 4 GiB, 8 GB disk) fits them all.
       "instance_type": "standard-1",
       "max_instances": 4
     }
