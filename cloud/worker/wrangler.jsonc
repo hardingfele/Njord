@@ -1,0 +1,35 @@
+{
+  // Njord data jobs on Cloudflare (2026-12): replaces the pop / cams / wind / sky
+  // schedules on GitHub Actions (GitHub's terms: Actions isn't for serving app data).
+  // A cron starts the container with JOB=<name>; it publishes to R2 bucket njord-data.
+  "name": "njord-data",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "triggers": {
+    "crons": [
+      "*/10 * * * *",     // sky  - GOES-19, new scan every 5 min (was every 10 min via the relay)
+      "25 * * * *",       // wind - HRRR + GFS + HRRR forecast radar
+      "23 9,21 * * *",    // pop  - ECMWF ensemble rain/snow chance
+      "41 10,14 * * *"    // cams - Copernicus air quality + pollen
+    ]
+  },
+  "vars": { "R2_BUCKET": "njord-data" },
+  // Workers Logs: on here - this Worker never sees a user request or location
+  "observability": { "enabled": true },
+  "containers": [
+    {
+      "class_name": "DataJob",
+      "image": "../Dockerfile",
+      "image_build_context": "../..",
+      // Sized from the 2026-12-11 measurements (GitHub runner, /usr/bin/time -v). Every job
+      // mostly waits on downloads: CPU per run sky 0.6 s, wind ~13 s (3 parts), cams ~11 s,
+      // pop ~94 s. Wall: sky 1.4 s, wind ~53 s, cams 2.5-3 min, pop 11-15 min. Peak memory:
+      // cams 2.2 GB (and ~1.1 GB of scratch disk), pop 1.3 GB, the rest under 330 MB.
+      // standard-1 (1/2 vCPU, 4 GiB, 8 GB disk) fits them all.
+      "instance_type": "standard-1",
+      "max_instances": 4
+    }
+  ],
+  "durable_objects": { "bindings": [{ "class_name": "DataJob", "name": "DATA_JOB" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DataJob"] }]
+}
