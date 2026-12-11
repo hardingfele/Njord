@@ -59,3 +59,24 @@ b = g.pack(tcf, cf, np.array([[1, 0]], dtype=np.int16))
 assert b[0] == 72 and b[7] == 129 and b[8] == 20 and b[15] == 0, list(b)
 
 print("goes_sky self-test OK")
+
+# 6. (2026-12-11) bad pixels from the Clear Sky Mask: a 1x3 CCL grid over a 5x15 mask
+acm = np.zeros((5, 15), dtype=np.int16)            # cell 0: all clear
+acm[:, 5:10] = 3                                    # cell 1: all cloudy
+acm[:, 10:15] = np.array([0, 3, 0, 3, 0])[:, None]  # cell 2: mixed (40% cloudy) -> stays bad
+share = g.mask_cloudy_share(acm, (1, 3))
+assert np.allclose(share, [[0, 1, 0.4]]), share
+tcf = np.array([[0.0, 0.0, 0.0]], dtype=np.float32)
+cf = np.full((5, 1, 3), 7.0, dtype=np.float32)
+dqf = np.array([[2, 2, 2]], dtype=np.int16)
+t2, c2, q2, n = g.fill_bad_from_mask(tcf, cf, dqf, share)
+assert n == 2 and q2.tolist() == [[1, 1, 2]], q2
+assert t2.tolist() == [[0.0, 1.0, 0.0]] and c2[:, 0, 0].tolist() == [0] * 5 and c2[:, 0, 1].tolist() == [7] * 5
+# a good pixel is never touched, and no mask changes nothing
+t3, _, q3, n3 = g.fill_bad_from_mask(tcf, cf, np.array([[0, 0, 0]], dtype=np.int16), share)
+assert n3 == 0 and q3.tolist() == [[0, 0, 0]]
+assert g.fill_bad_from_mask(tcf, cf, dqf, None)[3] == 0
+# too few valid 2-km pixels -> no answer
+bad = np.full((5, 5), 255, dtype=np.int16); bad[0, :] = 0
+assert math.isnan(g.mask_cloudy_share(bad, (1, 1))[0, 0])
+print("clear sky mask fill OK")
