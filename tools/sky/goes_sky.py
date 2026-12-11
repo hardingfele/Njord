@@ -32,6 +32,12 @@ Writes into OUT_DIR:
   TCF is often missing where the layers are not (first run, 2026-12-10 02:31 UTC,
   evening: TCF on 63% of pixels; Willmar had none but CF4 72%). There the total is
   the largest layer fraction - a floor, since layers can sit side by side.
+  "Bad" pixels (DQF 2) - 2026-12-11 check: across CONUS ~90% of them are clear in
+  NOAA's Clear Sky Mask (ABI-L2-ACMC, same scan, 2 km); Willmar's clear morning came
+  through as DQF 2 with TCF 0, and the app threw it away. So for every DQF 2 pixel the
+  job reads the mask's 5x5 2-km block: at most 20% cloudy -> that cloud % (layers 0),
+  at least 80% cloudy -> that cloud % (layers kept), in between -> left as bad. A pixel
+  set from the mask gets DQF 1 ("degraded"), which the app uses. No mask file -> as before.
   sky-manifest.json   scan, file, grid (x/y scale and offset in radians) and
                       the projection, so the relay can turn lat/lon into a pixel
 
@@ -53,6 +59,7 @@ import numpy as np
 
 BUCKET = "https://noaa-goes19.s3.amazonaws.com"
 PRODUCT = "ABI-L2-CCLC"
+MASK_PRODUCT = "ABI-L2-ACMC"        # Clear Sky Mask: 0 clear, 1 probably clear, 2 probably cloudy, 3 cloudy
 MISSING = 255
 FIELDS = ["total", "total_area", "cf1", "cf2", "cf3", "cf4", "cf5", "dqf"]
 BPC = len(FIELDS)
@@ -90,6 +97,42 @@ def newest_key(now=None, get=None):
         if keys:
             return sorted(keys, key=lambda k: scan_of(k) or "")[-1]
     return None
+
+
+def mask_cloudy_share(acm, shape):
+    """Clear Sky Mask (2 km, 5x the CCL grid) -> share of cloudy/probably cloudy
+    2-km pixels in each 10-km cell, 0..1; NaN where fewer than 13 of the 25 are valid."""
+    ny, nx = shape
+    m = np.asarray(acm, dtype=np.float32)
+    if m.shape[0] < ny * 5 or m.shape[1] < nx * 5:
+        return None
+    m = m[:ny * 5, :nx * 5].reshape(ny, 5, nx, 5)
+    ok = (m >= 0) & (m <= 3)
+    n = ok.sum(axis=(1, 3))
+    cloudy = (ok & (m >= 2)).sum(axis=(1, 3))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(n >= 13, cloudy / np.maximum(n, 1), np.nan)
+
+
+def fill_bad_from_mask(tcf, cf, dqf, share, lo=0.2, hi=0.8):
+    """For DQF 2 pixels the mask is sure about (<= lo or >= hi cloudy): total from the
+    mask, DQF 1. Clear ones get every layer 0. Returns new (tcf, cf, dqf, n_filled)."""
+    if share is None:
+        return tcf, cf, dqf, 0
+    sure = (dqf == 2) & np.isfinite(share) & ((share <= lo) | (share >= hi))
+    tcf, cf, dqf = tcf.copy(), cf.copy(), dqf.copy()
+    tcf[sure] = share[sure]
+    clear = sure & (share <= lo)
+    cf[:, clear] = 0
+    dqf[sure] = 1
+    return tcf, cf, dqf, int(sure.sum())
+
+
+def read_mask(path):
+    import netCDF4
+    with netCDF4.Dataset(path) as d:
+        d.set_auto_maskandscale(False)
+        return np.asarray(d.variables["ACM"][:])
 
 
 def area_mean(a):
@@ -205,6 +248,21 @@ def main(argv):
     tcf, cf, dqf, proj, grid, start, end = read_file(tmp)
     os.remove(tmp)
     ny, nx = tcf.shape
+    # the Clear Sky Mask for the same scan (same start minute); any trouble -> skip it
+    try:
+        m = re.search(r"_s(\d{11})", key).group(1)
+        t = dt.datetime.strptime(scan, "%Y%m%d%H%M")
+        mk = [k for k in list_keys(f"{MASK_PRODUCT}/{t:%Y}/{t:%j}/{t:%H}/") if f"_s{m}" in k and k.endswith(".nc")]
+        if mk:
+            urllib.request.urlretrieve(f"{BUCKET}/{mk[0]}", tmp)
+            share = mask_cloudy_share(read_mask(tmp), (ny, nx))
+            os.remove(tmp)
+            tcf, cf, dqf, n = fill_bad_from_mask(tcf, cf, dqf, share)
+            print(f"clear sky mask: {mk[0].split('/')[-1]} - {n} bad pixels set from it")
+        else:
+            print("clear sky mask: no file for this scan yet")
+    except Exception as e:
+        print("clear sky mask skipped:", e)
     fname = f"sky-{scan}.bin"
     with open(os.path.join(out, fname), "wb") as f:
         f.write(pack(tcf, cf, dqf))
