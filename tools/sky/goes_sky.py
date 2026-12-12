@@ -27,7 +27,15 @@ Writes into OUT_DIR:
                         2..6 CF1..CF5 over the same 3x3
                         7 DQF at the pixel, + 128 when the total was estimated
                           from the layers (see below)
+                        8 cloud thickness (optical depth x 5, 0..250 = 0..50) over
+                          the same ~30 km: median of the cloudy 2-km pixels in each
+                          10-km cell, then the 3x3 mean (build 72, Dec 12, shadow)
                       255 = no data
+
+  Thickness (Aaran, 2026-12-12): the cloud fraction can't tell thin cirrus with the
+  sun out (91%, Dec 10) from a thick grey high deck (100%, Dec 12). NOAA's Cloud
+  Optical Depth (ABI-L2-CODC, same scan, 2 km) can: day values 0.5-50, night 1-8
+  (GOES-16 COD ReadMe). Any trouble with that file -> byte 8 = 255, nothing else changes.
 
   TCF is often missing where the layers are not (first run, 2026-12-10 02:31 UTC,
   evening: TCF on 63% of pixels; Willmar had none but CF4 72%). There the total is
@@ -42,7 +50,7 @@ Writes into OUT_DIR:
                       the projection, so the relay can turn lat/lon into a pixel
 
 The phone never downloads the .bin: Njord's relay answers /sky?lat=&lon= with
-an 8-byte HTTP range read.
+a 9-byte HTTP range read (it takes bytes_per_cell from the manifest).
 
 usage: goes_sky.py OUT_DIR [--skip-scan YYYYMMDDHHMM]
 Exit codes: 0 written, 3 nothing new, 1 failed.
@@ -59,9 +67,10 @@ import numpy as np
 
 BUCKET = "https://noaa-goes19.s3.amazonaws.com"
 PRODUCT = "ABI-L2-CCLC"
+COD_PRODUCT = "ABI-L2-CODC"         # Cloud Optical Depth, 2 km (build 72, Dec 12)
 MASK_PRODUCT = "ABI-L2-ACMC"        # Clear Sky Mask: 0 clear, 1 probably clear, 2 probably cloudy, 3 cloudy
 MISSING = 255
-FIELDS = ["total", "total_area", "cf1", "cf2", "cf3", "cf4", "cf5", "dqf"]
+FIELDS = ["total", "total_area", "cf1", "cf2", "cf3", "cf4", "cf5", "dqf", "cod5"]
 BPC = len(FIELDS)
 LAYERS_FT = [[0, 5000], [5000, 10000], [10000, 18000], [18000, 24000], [24000, None]]
 
@@ -128,6 +137,39 @@ def fill_bad_from_mask(tcf, cf, dqf, share, lo=0.2, hi=0.8):
     return tcf, cf, dqf, int(sure.sum())
 
 
+def cod_cells(cod, shape):
+    """2-km optical depth -> per 10-km cell: median of the valid (cloudy) 2-km pixels,
+    NaN where fewer than 5 of the 25 have a value (mostly clear or no retrieval)."""
+    ny, nx = shape
+    a = np.asarray(cod, dtype=np.float32)
+    if a.shape[0] < ny * 5 or a.shape[1] < nx * 5:
+        return None
+    a = a[:ny * 5, :nx * 5].reshape(ny, 5, nx, 5).transpose(0, 2, 1, 3).reshape(ny, nx, 25)
+    a = np.where(np.isfinite(a) & (a > 0), a, np.nan)
+    n = np.isfinite(a).sum(axis=2)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        med = np.nanmedian(a, axis=2)
+    return np.where(n >= 5, med, np.nan)
+
+
+def cod_byte(cells):
+    """per-cell optical depth (NaN missing) -> 3x3 mean x 5 as uint8, 255 missing."""
+    out = np.full(cells.shape, MISSING, dtype=np.uint8)
+    m = area_mean(cells)
+    ok = np.isfinite(m)
+    out[ok] = np.clip(np.rint(m[ok] * 5), 0, 250).astype(np.uint8)
+    return out
+
+
+def read_cod(path):
+    import netCDF4
+    with netCDF4.Dataset(path) as d:
+        d.set_auto_maskandscale(True)
+        return np.ma.filled(d.variables["COD"][:].astype(np.float32), np.nan)
+
+
 def read_mask(path):
     import netCDF4
     with netCDF4.Dataset(path) as d:
@@ -156,7 +198,7 @@ def to_byte(a):
     return out
 
 
-def pack(tcf, cf, dqf):
+def pack(tcf, cf, dqf, cod=None):
     """tcf: (ny,nx) 0..1 float (NaN missing); cf: (5,ny,nx) 0..100 float (NaN
     missing); dqf: (ny,nx) int with 255 missing -> cell-major bytes."""
     with np.errstate(all="ignore"):
@@ -171,6 +213,7 @@ def pack(tcf, cf, dqf):
     q = np.where((dqf >= 0) & (dqf <= 2), dqf, MISSING).astype(np.int16)
     q = np.where((q != MISSING) & est, q + 128, q)
     planes.append(q.astype(np.uint8))
+    planes.append(cod if cod is not None else np.full(tcf.shape, MISSING, dtype=np.uint8))
     return np.ascontiguousarray(np.stack(planes, axis=-1)).tobytes()
 
 
@@ -263,9 +306,28 @@ def main(argv):
             print("clear sky mask: no file for this scan yet")
     except Exception as e:
         print("clear sky mask skipped:", e)
+    # cloud thickness for the same scan; any trouble -> no thickness, the rest as before
+    cod = None
+    try:
+        m = re.search(r"_s(\d{11})", key).group(1)
+        t = dt.datetime.strptime(scan, "%Y%m%d%H%M")
+        ck = [k for k in list_keys(f"{COD_PRODUCT}/{t:%Y}/{t:%j}/{t:%H}/") if f"_s{m}" in k and k.endswith(".nc")]
+        if ck:
+            urllib.request.urlretrieve(f"{BUCKET}/{ck[0]}", tmp)
+            cells = cod_cells(read_cod(tmp), (ny, nx))
+            os.remove(tmp)
+            if cells is not None:
+                cod = cod_byte(cells)
+                print(f"cloud thickness: {ck[0].split('/')[-1]} - value on {np.isfinite(cells).mean() * 100:.0f}% of cells")
+            else:
+                print("cloud thickness: grid size didn't match - skipped")
+        else:
+            print("cloud thickness: no file for this scan yet")
+    except Exception as e:
+        print("cloud thickness skipped:", e)
     fname = f"sky-{scan}.bin"
     with open(os.path.join(out, fname), "wb") as f:
-        f.write(pack(tcf, cf, dqf))
+        f.write(pack(tcf, cf, dqf, cod))
     man = {"scan": start, "scan_end": end, "file": fname, "ny": ny, "nx": nx, "bytes_per_cell": BPC,
            "fields": FIELDS, "missing": MISSING, "layers_ft_msl": LAYERS_FT, **grid, "proj": proj,
            "source": key, "satellite": "GOES-19 (GOES-East)", "product": "ABI L2 Cloud Cover Layers, CONUS",
@@ -283,7 +345,8 @@ def main(argv):
             continue
         r, c = rc
         v = [tcf[r, c] * 100] + [cf[i, r, c] for i in range(5)]
-        print(f"  {name}: pixel {r},{c} TCF {v[0]:.0f}% layers {[None if not np.isfinite(x) else int(x) for x in v[1:]]} dqf {dqf[r, c]}")
+        th = None if cod is None or cod[r, c] == MISSING else cod[r, c] / 5
+        print(f"  {name}: pixel {r},{c} TCF {v[0]:.0f}% layers {[None if not np.isfinite(x) else int(x) for x in v[1:]]} dqf {dqf[r, c]} thickness {th}")
     return 0
 
 
