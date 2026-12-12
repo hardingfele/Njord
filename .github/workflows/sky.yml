@@ -4,7 +4,7 @@ name: Satellite sky (GOES-19)
 # cloud only below 12,000 ft, so a high deck reads CLR. GOES-19's Cloud Cover
 # Layers (ABI-L2-CCLC, NOAA open data, public domain) sees every layer, every 5 min
 # at 10 km. tools/sky/goes_sky.py turns the newest file into one cell-major .bin
-# (8 bytes per satellite pixel, read one pixel at a time by Njord's relay,
+# (9 bytes per satellite pixel since Dec 12, read one pixel at a time by Njord's relay,
 # /sky?lat=&lon=) and sky-manifest.json on the fixed release "sky-latest".
 # New file first, then the manifest, then older scans removed (keeps 3).
 # Started every 10 min by the relay's cron (GitHub's own schedule is a backup;

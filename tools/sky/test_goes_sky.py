@@ -39,7 +39,7 @@ assert abs(am[0, 0] - 200 / 3) < 1e-4, am      # 0, 100, 100 (the NaN is left ou
 assert math.isnan(am[2, 2]), am                 # its whole 3x3 is missing
 assert math.isnan(g.area_mean(np.full((3, 3), np.nan, dtype=np.float32))[1, 1])
 
-# 6. pack: 8 bytes per pixel, row-major, 255 for no data
+# 6. pack: BPC (9) bytes per pixel, row-major, 255 for no data
 tcf = np.array([[0.0, 0.5], [1.0, np.nan]], dtype=np.float32)
 cf = np.full((5, 2, 2), np.nan, dtype=np.float32)
 cf[4] = [[0, 50], [100, np.nan]]
@@ -56,7 +56,7 @@ assert [p[7] for p in px] == [0, 1, 2, 255], px
 tcf = np.array([[np.nan, 0.2]], dtype=np.float32)
 cf = np.full((5, 1, 2), np.nan, dtype=np.float32); cf[3] = [[72, 10]]; cf[4] = [[44, 10]]
 b = g.pack(tcf, cf, np.array([[1, 0]], dtype=np.int16))
-assert b[0] == 72 and b[7] == 129 and b[8] == 20 and b[15] == 0, list(b)
+assert b[0] == 72 and b[7] == 129 and b[8] == 255 and b[9] == 20 and b[16] == 0, list(b)
 
 print("goes_sky self-test OK")
 
@@ -80,3 +80,18 @@ assert g.fill_bad_from_mask(tcf, cf, dqf, None)[3] == 0
 bad = np.full((5, 5), 255, dtype=np.int16); bad[0, :] = 0
 assert math.isnan(g.mask_cloudy_share(bad, (1, 1))[0, 0])
 print("clear sky mask fill OK")
+
+# 8. build 72 (Dec 12): cloud thickness - median of the cloudy 2-km pixels per cell, then 3x3 mean x5
+cod = np.full((15, 15), np.nan, dtype=np.float32)
+cod[0:5, 0:5] = 20.0                      # cell (0,0): thick deck
+cod[5:10, 5:10] = np.nan; cod[5, 5:9] = 1.0   # cell (1,1): only 4 cloudy pixels -> no value
+cells = g.cod_cells(cod, (3, 3))
+assert cells[0, 0] == 20.0 and np.isnan(cells[1, 1]), cells
+b = g.cod_byte(cells)
+assert b[0, 0] == 100 and b[2, 2] == g.MISSING, b   # (0,0): only itself in its 3x3 has a value
+# pack carries 9 bytes per cell; without thickness the 9th is "no data"
+p = g.pack(np.zeros((3, 3), np.float32), np.zeros((5, 3, 3), np.float32), np.zeros((3, 3), np.int16))
+assert len(p) == 9 * 9 and p[8] == g.MISSING
+p = g.pack(np.zeros((3, 3), np.float32), np.zeros((5, 3, 3), np.float32), np.zeros((3, 3), np.int16), b)
+assert p[8] == 100
+print("cloud thickness ok")
