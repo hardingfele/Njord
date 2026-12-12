@@ -40,7 +40,10 @@ export class DataJob extends Container<Env> {
   }
   override onError(e: unknown) { console.error("job error", e); throw e; }
 
-  async runJob(job: string, env: Env): Promise<string> {
+  // Called over RPC from the Worker: only plain values may cross (the Env holds the
+  // Durable Object binding, which can't be serialized), so the job reads this.env.
+  async runJob(job: string): Promise<string> {
+    const env = this.env;
     const st = await this.getState();
     if (st.status === "running" || st.status === "healthy") return `${job}: still running, skipped`;
     await this.start({
@@ -61,7 +64,7 @@ export class DataJob extends Container<Env> {
 async function launch(job: string, env: Env): Promise<string> {
   if (env.PAUSED === "1") return `${job}: paused`;
   const stub = getContainer(env.DATA_JOB, job);
-  return stub.runJob(job, env);
+  return stub.runJob(job);
 }
 
 export default {
