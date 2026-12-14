@@ -1,0 +1,11 @@
+{
+  // Njord web app for family only (2026-12-14, Aaran): the same files GitHub Pages served,
+  // as a static-assets Worker. Cloudflare Access (email one-time PIN) is switched on in the
+  // dashboard: Workers & Pages > njord-web > Settings > Domains & Routes > Enable Cloudflare Access.
+  // To be deleted once the iOS app is out.
+  "name": "njord-web",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist" },
+  "workers_dev": true,
+  "preview_urls": false
+}
