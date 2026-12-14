@@ -261,8 +261,7 @@
   let tier = "";
   try { const NA = window.NjordAndroid;
         if(NA && NA.tier) tier = NA.tier(); else if(NA && NA.isFree && NA.isFree()) tier = "gratis"; } catch(e){}
-  const q = /[?&]tier=(gratis|sylv|piloten)\b/.exec(location.search);
-  if(q) tier = q[1]; else if(/[?&]free=1\b/.test(location.search)) tier = "gratis";
+  if(!window.NjordAndroid) tier = "gratis";   // 2026-12-14: public web app = Gratis, no URL switch
   const L = document.getElementById("njLoad"); if(!L || !tier) return;
   const $i = id => document.getElementById(id);
   const boat = (sail, seam, mast, hull) => {
@@ -1074,8 +1073,9 @@ let WX_WHY = "", WX_RETRY_AT = 0, WX_FETCHED = 0;
    backup (US only), "cache" the last good forecast saved in this browser */
 let WX_SRC = "om", WX_SRC_AT = 0;
 /* Njord Free (app build 48) runs on NOAA alone: no Open-Meteo forecast */
-const NJ_FREE = (() => { try { return !!(window.NjordAndroid && NjordAndroid.isFree && NjordAndroid.isFree()); }
-                         catch(e){ return false; } })() || /[?&]free=1\b/.test(location.search);
+const NJ_FREE = (() => { try { if(!window.NjordAndroid) return true;   // 2026-12-14: public web app = Gratis
+                               return !!(NjordAndroid.isFree && NjordAndroid.isFree()); }
+                         catch(e){ return true; } })();
 /* build 57: Credits page. The list sits hidden in Settings (so Free's own
    source list is switched just below) and is copied into a full-screen page. */
 function crOpen(){

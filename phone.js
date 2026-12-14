@@ -19,8 +19,9 @@ if(!ANDROID_APP && location.protocol === "https:" && "serviceWorker" in navigato
 root.classList.toggle("app", APP);
 /* app build 37: Njord Free (the free app). The app says so through the
    bridge; ?free=1 shows the same limits in a browser for testing. */
-const FREE = (() => { try { return !!(window.NjordAndroid && window.NjordAndroid.isFree && window.NjordAndroid.isFree()); } catch(e){ return false; } })()
-  || /[?&]free=1\b/.test(location.search);
+/* 2026-12-14: the public web app is Gratis only (no URL switch) - paid tiers are in the Play app */
+const FREE = (() => { try { const NA = window.NjordAndroid; if(!NA) return true;
+  return !!(NA.isFree && NA.isFree()); } catch(e){ return true; } })();
 root.classList.toggle("njFree", FREE);
 const FREE_PLACES = 2;
 const LOCK_SVG = '<svg class="njLock" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
@@ -376,8 +377,6 @@ const NOTICE_URL = "https://njord-met.aaran-74b.workers.dev/notice";
 const NOTICE_GONE = "weather.noticeGone";      // the id the × last closed
 const NT = { at: 0, gen: -1, busy: false, n: null };
 function noticeTier(){
-  const q = /[?&]tier=(gratis|sylv|piloten)\b/.exec(location.search);
-  if(q) return q[1];
   try { const NA = window.NjordAndroid; if(NA && NA.tier){ const t = String(NA.tier()); if(/^(gratis|sylv|piloten)$/.test(t)) return t; } } catch(e){}
   return FREE ? "gratis" : "sylv";
 }
@@ -2231,7 +2230,7 @@ function renderSky(){
    (?tier=piloten previews it in a browser). */
 const RELAY = "https://njord-met.aaran-74b.workers.dev";
 const PILOTEN = (() => { try { const NA = window.NjordAndroid; if(NA && NA.tier && NA.tier() === "piloten") return true; } catch(e){}
-  return /[?&]tier=piloten\b/.test(location.search); })();
+  return false; })();   // 2026-12-14: no ?tier=piloten preview on the public web app
 root.classList.toggle("njPiloten", PILOTEN);
 const AV = { key: "", at: 0, busy: false, list: null, err: "" };
 const AV_CAT = { VFR: "#3fbf5f", MVFR: "#4a8cff", IFR: "#e0453a", LIFR: "#d23fd2" };
