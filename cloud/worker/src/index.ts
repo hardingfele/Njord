@@ -7,10 +7,13 @@
  * Secrets (wrangler secret put, done by .github/workflows/cloudflare.yml):
  *   R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, ADS_KEY (Copernicus)
  * Manual run: GET /run?job=sky with header "Authorization: Bearer <RUN_TOKEN>". */
+// DataJob/getContainer: the legacy app, kept until DataJobV2 is proven (see below)
 import { Container, getContainer } from "@cloudflare/containers";
+import { DurableObject } from "cloudflare:workers";
 
 interface Env {
   DATA_JOB: DurableObjectNamespace<DataJob>;
+  JOBS: DurableObjectNamespace<DataJobV2>;
   R2_BUCKET: string;
   R2_ACCOUNT_ID: string;
   R2_ACCESS_KEY_ID: string;
@@ -61,10 +64,61 @@ export class DataJob extends Container<Env> {
   }
 }
 
+/* 2026-12-11: the same job on Cloudflare's current container setup (the "durable_object"
+ * scheduling policy). DataJob above uses the Container helper class on the "default"
+ * policy, which Cloudflare now calls legacy; an existing app can't switch policy, so
+ * this is a new class/app and DataJob stays declared (unused) until this one is proven,
+ * then both its app and class get removed. */
+const JOB_TIMEOUT_MS = 90 * 60 * 1000;   // safety stop; pop is ~15 min, the rest seconds-minutes
+
+export class DataJobV2 extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const c = ctx.container;
+    // a restarted object (e.g. after a deploy) loses the timeout: set it again
+    if (c?.running) {
+      void ctx.blockConcurrencyWhile(() => c.setInactivityTimeout(JOB_TIMEOUT_MS));
+      this.watch();
+    }
+  }
+
+  private watch() {
+    const c = this.ctx.container!;
+    this.ctx.waitUntil(c.monitor()
+      .then(() => console.log(`job ${this.ctx.id.name ?? ""} exited`))
+      .catch((e: unknown) => console.error(`job ${this.ctx.id.name ?? ""} failed`, String(e))));
+  }
+
+  async runJob(job: string): Promise<string> {
+    const c = this.ctx.container;
+    if (!c) throw new Error("no container configured");
+    if (c.running) return `${job}: still running, skipped`;
+    const env = this.env;
+    c.start({
+      image: c.images.jobs,
+      instance: "standard-1",        // 1/2 vCPU, 4 GiB: cams peaks at 2.2 GB
+      enableInternet: true,          // NOAA, ECMWF, Copernicus, R2 - start() is off by default
+      entrypoint: ["python", "cloud/run_job.py", job],
+      env: {
+        JOB: job,
+        R2_BUCKET: env.R2_BUCKET,
+        R2_ACCOUNT_ID: env.R2_ACCOUNT_ID,
+        R2_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID,
+        R2_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY,
+        ADS_KEY: env.ADS_KEY ?? "",
+      },
+    });
+    // the job keeps running after this call returns, until it exits (or the safety stop)
+    await c.setInactivityTimeout(JOB_TIMEOUT_MS);
+    this.watch();
+    return `${job}: started`;
+  }
+}
+
 async function launch(job: string, env: Env): Promise<string> {
   if (env.PAUSED === "1") return `${job}: paused`;
-  const stub = getContainer(env.DATA_JOB, job);
-  return stub.runJob(job);
+  // one object (and so at most one container) per job, by name
+  return env.JOBS.getByName(job).runJob(job);
 }
 
 export default {

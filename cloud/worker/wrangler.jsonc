@@ -28,8 +28,23 @@
       // standard-1 (1/2 vCPU, 4 GiB, 8 GB disk) fits them all.
       "instance_type": "standard-1",
       "max_instances": 4
+    },
+    {
+      // 2026-12-11: replacement on the current "durable_object" policy (the one above is
+      // "legacy"). Instance size is chosen in code (standard-1). Remove the entry above,
+      // its class and its app (wrangler containers delete) once this one has run a few days.
+      "name": "njord-data-jobs",
+      "class_name": "DataJobV2",
+      "scheduling_policy": "durable_object",
+      "images": { "jobs": { "dockerfile": "../Dockerfile", "build_context": "../.." } }
     }
   ],
-  "durable_objects": { "bindings": [{ "class_name": "DataJob", "name": "DATA_JOB" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DataJob"] }]
+  "durable_objects": { "bindings": [
+    { "class_name": "DataJob", "name": "DATA_JOB" },
+    { "class_name": "DataJobV2", "name": "JOBS" }
+  ] },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DataJob"] },
+    { "tag": "v2", "new_sqlite_classes": ["DataJobV2"] }
+  ]
 }
