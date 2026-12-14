@@ -1,5 +1,6 @@
 {
-  // Njord web app for family only (2026-12-14, Aaran): the same files GitHub Pages served,
+  // Njord web app for family only (2026-12-14, Aaran): web/index.html + the app files at the repo root
+  // (the root index.html is now only a redirect here, served by GitHub Pages),
   // as a static-assets Worker. Cloudflare Access (email one-time PIN) is switched on in the
   // dashboard: Workers & Pages > njord-web > Settings > Domains & Routes > Enable Cloudflare Access.
   // To be deleted once the iOS app is out.

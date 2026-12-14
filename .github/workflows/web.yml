@@ -5,7 +5,7 @@ name: Web app (Cloudflare, family only)
 on:
   push:
     branches: [main]
-    paths: [index.html, phone.js, phone.css, widget.js, sw.js, manifest.webmanifest, land.json,
+    paths: [web/index.html, phone.js, phone.css, widget.js, sw.js, manifest.webmanifest, land.json,
             "*.png", web/**, .github/workflows/web.yml]
   workflow_dispatch:
 
@@ -30,7 +30,7 @@ jobs:
       - name: Collect the web app's files
         run: |
           mkdir -p web/dist
-          cp index.html phone.js phone.css widget.js sw.js manifest.webmanifest land.json \
+          cp web/index.html phone.js phone.css widget.js sw.js manifest.webmanifest land.json \
              icon-192.png icon-512.png apple-touch-icon.png web/dist/
           ls -la web/dist
       - name: Deploy
