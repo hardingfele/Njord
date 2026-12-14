@@ -26,7 +26,7 @@ interface Env {
 const SCHEDULE: Record<string, string> = {
   "*/10 * * * *": "sky",
   "25 * * * *": "wind",
-  "23 9,21 * * *": "pop",
+  "23 9-11,21-23 * * *": "pop",   // three tries: the ECMWF run isn't always complete at :23 of the first hour
   "41 10,14 * * *": "cams",
 };
 const JOBS = new Set(Object.values(SCHEDULE));
