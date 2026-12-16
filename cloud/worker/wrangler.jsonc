@@ -8,7 +8,8 @@
   "triggers": {
     "crons": [
       "*/10 * * * *",     // sky  - GOES-19, new scan every 5 min (was every 10 min via the relay)
-      "25 * * * *",       // wind - HRRR + GFS + HRRR forecast radar
+      "55 * * * *",       // wind - HRRR + GFS + HRRR forecast radar. Was :25 - Cloudflare starts on the dot, and at :25 the newest
+                          // HRRR run (1 h 25 old) usually isn't complete yet, so R2 ran a run behind GitHub (late-starting cron)
       // pop - ECMWF ensemble rain/snow chance. The 00/12 UTC runs land on open data some 8-9 h
       // later; on 2026-12-14 the 00 UTC run wasn't complete at 09:23 sharp, so the job found
       // "nothing new" (GitHub's cron starts late, which hid this). Three tries an hour apart; a try with nothing new exits in ~25 s.

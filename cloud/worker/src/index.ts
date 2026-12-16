@@ -25,7 +25,7 @@ interface Env {
 
 const SCHEDULE: Record<string, string> = {
   "*/10 * * * *": "sky",
-  "25 * * * *": "wind",
+  "55 * * * *": "wind",   // was :25 - a run behind (see wrangler.jsonc)
   "23 9-11,21-23 * * *": "pop",   // three tries: the ECMWF run isn't always complete at :23 of the first hour
   "41 10,14 * * *": "cams",
 };
