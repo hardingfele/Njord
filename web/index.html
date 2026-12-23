@@ -1405,11 +1405,18 @@ function loadWeather(){
 /* app build 51: Njord in the US. NOAA's forecast for the days it covers (about 7),
    Open-Meteo's for the days after. If NOAA can't be reached, Open-Meteo alone
    (with a note) and NOAA is asked again in 30 min; if both fail, the saved one. */
+/* Dec 23, 2026: a NOAA forecast without its detailed data, and no saved copy of it,
+   has no gusts or snow amounts - ask again in 5 minutes, not at the next refresh */
+let GRID_MISS = false, LAST_GRID = null;
+function gridAgain(wx){
+  GRID_MISS = !!(wx && wx.noGrid);
+  if(GRID_MISS) wxTimer = setTimeout(loadWeather, 5*60000);
+}
 function loadWeatherUS(){
   const P = PLACE, stamp = P.lat + "," + P.lng;
   try {
     const j = JSON.parse(STORE.get(wxCacheKey()) || "null");
-    if(j && j.src === "nws" && realNow() - j.at < 10*60000){
+    if(j && j.src === "nws" && !GRID_MISS && realNow() - j.at < 10*60000){
       const c = loadSavedForecast();
       if(c){ acceptWX(c.wx, "nws", c.at); WX_FETCHED = c.at; wxFails = 0; WX_WHY = ""; return; }
     }
@@ -1480,14 +1487,14 @@ function loadWeatherFree(){
   const P = PLACE, stamp = P.lat + "," + P.lng;
   try {
     const j = JSON.parse(STORE.get(wxCacheKey()) || "null");
-    if(j && j.src === "nws" && realNow() - j.at < 10*60000){
+    if(j && j.src === "nws" && !GRID_MISS && realNow() - j.at < 10*60000){
       const c = loadSavedForecast();
       if(c){ acceptWX(c.wx, "nws", c.at); WX_FETCHED = c.at; wxFails = 0; WX_WHY = ""; return; }
     }
   } catch(e){}
   backupForecast(stamp).then(ok => {
     if(PLACE.lat + "," + PLACE.lng !== stamp) return;
-    if(WX_SRC === "nws" && NWS_STATE === "ok"){ wxFails = 0; WX_WHY = ""; WX_RETRY_AT = 0; return; }
+    if(WX_SRC === "nws" && NWS_STATE === "ok"){ wxFails = 0; WX_WHY = ""; WX_RETRY_AT = 0; clearTimeout(wxTimer); gridAgain(LAST_GRID); return; }
     wxFails++;
     WX_WHY = String(NWS_STATE).replace(/^failed: /, "");
     WX_STATE = WX_LIVE ? "stale" : "offline";
@@ -1601,6 +1608,25 @@ function gridAt(series, ms){
   for(const x of series) if(ms >= x.t0 && ms < x.t1) return x;
   return null;
 }
+/* Dec 23, 2026: the last good grid of up to 5 places, only the parts the forecast uses */
+const GRID_KEEP = ["apparentTemperature","skyCover","windGust","quantitativePrecipitation","snowfallAmount","relativeHumidity","maxTemperature","minTemperature"];
+const GRID_SAVE = "weather.gridsave.v1", GRID_SAVE_MAX = 12*3600e3;
+function gridSave(k, g){
+  try {
+    const all = JSON.parse(STORE.get(GRID_SAVE) || "{}"), pr = {};
+    for(const n of GRID_KEEP) if(g.properties && g.properties[n]) pr[n] = { values: g.properties[n].values };
+    all[k] = { at: Date.now(), properties: pr };
+    const ks = Object.keys(all).sort((a, b) => all[b].at - all[a].at);
+    for(const x of ks.slice(5)) delete all[x];
+    STORE.set(GRID_SAVE, JSON.stringify(all));
+  } catch(e){}
+}
+function gridSaved(k){
+  try {
+    const s = JSON.parse(STORE.get(GRID_SAVE) || "{}")[k];
+    return s && Date.now() - s.at < GRID_SAVE_MAX ? { properties: s.properties } : null;
+  } catch(e){ return null; }
+}
 function nwsHourlyToWX(j, g){
   const per = (j && j.properties && j.properties.periods) || [];
   if(!per.length) throw { reason: "NOAA hourly had no periods" };
@@ -1625,20 +1651,22 @@ function nwsHourlyToWX(j, g){
     return { time: String(q.startTime).slice(0, 16), f, mph, pop, rh,
              feelsF: app != null ? app*9/5 + 32 : null, sky,
              gustMph: gk != null ? Math.max(mph, gk/1.609344) : null, qpf, snw,
+             bs: /blowing snow/i.test(q.shortForecast || ""), lt: /light|flurr|drizzle/i.test(q.shortForecast || ""),
              code: nwsCode(q.shortForecast, pop), dir: NWS_DIR[q.windDirection] != null ? NWS_DIR[q.windDirection] : null };
   });
   /* liquid in inches or mm, snow depth in inches or cm (as Open-Meteo gives them) */
   const L = mm => mm == null ? null : metric ? +mm.toFixed(1) : +(mm/25.4).toFixed(2);
   const S = mm => mm == null ? null : metric ? +(mm/10).toFixed(1) : +(mm/25.4).toFixed(1);
-  const out = hours.map(o => ({ time: o.time, temp: Math.round(T(o.f)), pop: o.pop, code: o.code,
+  const out = hours.map(o => ({ time: o.time, temp: Math.round(T(o.f)), pop: o.pop, code: o.code, bs: o.bs, lt: o.lt,
                                 wind: Math.round(V(o.mph)), dir: o.dir,
                                 gust: Math.round(V(o.gustMph != null ? o.gustMph : o.mph)),
                                 amt: hasGrid ? L(o.qpf || 0) : null,
                                 /* rain is what's left of the liquid once the snow (about 10:1) is taken out */
                                 rain: hasGrid ? L(Math.max(0, (o.qpf || 0) - (o.snw || 0)/10)) : null,
                                 snow: hasGrid ? S(o.snw || 0) : null,
+                                sd: o.snw == null ? null : metric ? o.snw/10 : o.snw/25.4,   // before rounding, so light hours add up
                                 /* build 52: for the hourly graph */
-                                feels: o.feelsF != null ? Math.round(T(o.feelsF)) : null,
+                                feels: Math.round(T(o.feelsF != null ? o.feelsF : feelsF(o.f, o.mph, o.rh))),
                                 cloud: o.sky, humid: o.rh != null ? Math.round(o.rh) : null }));
   const byDay = new Map();
   hours.forEach((o, i) => {
@@ -1721,8 +1749,10 @@ function nwsForecastOnce(P){
   const grid = () => {
     const gu = STORE.get(gkey);
     if(!gu) return Promise.resolve(null);
-    return cachedJSON(gu, 14*60000, x => fetch(x, OBS_HDR).then(r => r.ok ? r.json() : Promise.reject("grid " + r.status)))
-      .catch(() => null);
+    const ask = () => cachedJSON(gu, 14*60000, x => fetch(x, OBS_HDR).then(r => r.ok ? r.json() : Promise.reject("grid " + r.status)))
+      .then(g => gridSeries(g, "skyCover").length ? g : Promise.reject("grid empty"));
+    return ask().catch(() => { JCACHE.delete(gu); return new Promise(ok => setTimeout(ok, 2500)).then(ask); })
+      .then(g => { gridSave(gkey, g); return g; }, e => { return gridSaved(gkey); });
   };
   /* build 61: NOAA's 12-hour day/night periods, for their chance of
      precipitation - a period's chance is for any time in those 12 hours, so
@@ -1755,7 +1785,7 @@ function nwsForecastOnce(P){
         return Promise.reject({ reason: "NOAA hourly HTTP " + r.status });
       }),
       grid(), p12()]))
-    .then(([j, g, p]) => { const wx = nwsHourlyToWX(j, g); wx.periods = nwsPeriods(p); return wx; });
+    .then(([j, g, p]) => { const wx = nwsHourlyToWX(j, g); wx.noGrid = !g; wx.periods = nwsPeriods(p); return wx; });
 }
 /* [{ start, end, pop }] in the place's local time ("2026-12-01T18:00"), the
    same form as the hours' times, so spans compare as strings */
@@ -1780,7 +1810,7 @@ function backupForecast(stamp){
   NWS_STATE = "loading";
   return nwsForecast(P).then(wx => {
     if(PLACE.lat + "," + PLACE.lng !== stamp) return true;
-    NWS_STATE = "ok";
+    NWS_STATE = "ok"; LAST_GRID = wx;
     saveForecast(wx, "nws");
     acceptWX(wx, "nws");
     return true;
@@ -7160,6 +7190,25 @@ function drawStormBadge(i, d, x, ym){
   ctx.restore();
   AUR_HITS.push({ x: cx - r - 3, y: cy - r - 3, w: 2*r + 6, h: 2*r + 6, i, st, date: d.date });
 }
+/* Dec 23, 2026: the storm note said "likely ... if skies are clear" on a night the forecast
+   above it had snow and cloud all through. The hours the storm is strongest (else 9 PM-3 AM)
+   say which it is; the old words stay when there are no hours for that night. */
+function stormSky(h){
+  const p2 = n => String(n).padStart(2, "0");
+  const iso = ms => { const q = zonedParts(new Date(ms), PLACE.tz); return q.year + "-" + p2(q.month) + "-" + p2(q.day) + "T" + p2(q.hour); };
+  let a, b;
+  if(h.st.t0 != null){ a = iso(h.st.t0); b = iso(h.st.t1 - 1); }
+  else { a = h.date + "T21"; b = new Date(Date.parse(h.date + "T12:00:00Z") + 86400e3).toISOString().slice(0, 10) + "T03"; }
+  const hs = ((WX && WX.hours) || []).filter(x => { const t = String(x.time).slice(0, 13); return t >= a && t <= b; });
+  if(!hs.length) return ", if skies are clear.";
+  const cl = hs.reduce((s, x) => s + (x.cloud != null ? x.cloud : CODE_CLOUD(x.code)), 0)/hs.length;
+  if(cl >= 80){
+    const wet = hs.find(x => x.code >= 51 && (x.pop == null || x.pop >= 30));
+    const w = wet ? ((wet.code >= 71 && wet.code <= 77) || wet.code === 85 || wet.code === 86 ? " and snow" : " and rain") : "";
+    return ", but clouds" + w + " will probably hide it.";
+  }
+  return cl <= 30 ? ", with mostly clear skies." : ", if the clouds break.";
+}
 function auroraPopupText(h){
   const day = h.i === 0 ? "tonight" : h.i === 1 ? "tomorrow night" : cardLabel(h.i, h.date) + " night";
   /* the badge sits on the day the night STARTS - say so plainly */
@@ -7167,7 +7216,7 @@ function auroraPopupText(h){
                                  + fmtMs(h.st.t1).replace(/:00 /, " ") : "";
   const head = "G" + h.st.g + " (" + G_WORD[h.st.g] + ") geomagnetic storm expected " + day + when + ", Kp " + (Math.round(h.st.kp*10)/10) + ".";
   const body = "Aurora " + (h.st.likely ? "likely" : "possible") + " from " + (PLACE.short || PLACE.name)
-             + ", " + h.st.where + ", if skies are clear. Best away from town lights, a few hours either side of midnight.";
+             + ", " + h.st.where + stormSky(h) + " Best away from town lights" + (h.st.t0 != null ? "." : ", a few hours either side of midnight.");
   return { head, body };
 }
 function openAuroraPop(h){

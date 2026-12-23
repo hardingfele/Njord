@@ -736,7 +736,7 @@ function summary24(win){
     have = true;
     const a = amounts(h);
     if(a.ice) iceT += a.liq; else rainT += a.liq;
-    snowT += a.snow;
+    snowT += h.sd != null ? h.sd : a.snow;
   }
   if(have){
     const bits = [];
@@ -821,7 +821,13 @@ function partSky(list, night){
     const code = wet.reduce((a, h) => CODE_RANK(h.code) > CODE_RANK(a) ? h.code : a, wet[0].code);
     const t = popTier(spanPop(list));
     const w = night ? nightWhen(wet, list.length) : when(wet);
-    let s = popPhrase(t === "none" || t === "isolated" ? "chance" : t, precipWords(code), " " + w) + ".";
+    /* build 79 (#48): a "chance of snow" hour has the light-snow code; it isn't "light" unless the forecast says so */
+    let what = precipWords(code);
+    if(wet.filter(h => h.code === code).every(h => h.lt === false)) what = what.replace(/^light /, "");
+    /* build 79: blowing snow goes with the snow, not after the high */
+    const bw = blowWords(list), both = bw === "most" && /snow$/.test(what);
+    if(both) what += " and blowing snow";
+    let s = popPhrase(t === "none" || t === "isolated" ? "chance" : t, what, " " + w) + (both ? "" : blowTail(bw)) + ".";
     const dry = list.filter(h => !wetHour(h));
     if(dry.length >= 4 && wet.length < list.length*0.8) s += " Otherwise " + skyWord(dry, night) + ".";
     return s;
@@ -838,15 +844,35 @@ function partSky(list, night){
     return (fog.some(h => h.code === 48) ? "Freezing fog" : "Fog") +
            (rest.length >= 3 ? (night ? ", otherwise " : ", then ") + skyWord(rest, night) : "") + "." + maybe;
   }
-  return cap(skyWord(list, night)) + "." + maybe;
+  return cap(skyWord(list, night)) + blowTail(blowWords(list)) + "." + maybe;
 }
 /* wind, chance and amount for one part, from its hours */
+/* Dec 23, 2026: from the app's build 79 - snow amounts, blowing snow and wind chill in the day text */
+function snowDepth(list){
+  if(!list.some(h => h.sd != null)) return null;
+  if(list.some(h => h.sd == null && wetHour(h) && wmo(h.code).precip === "snow")) return null;
+  return list.reduce((a, h) => a + (h.sd || 0), 0);
+}
+function snowWords(depth, pop){
+  if(depth < SNOW_MIN()) return " Little or no snow accumulation.";
+  return " " + cap(snowRange(depth)) + (pop != null && pop < 55 ? " possible." : " expected.");
+}
+function blowWords(list){
+  const n = list.filter(h => h.bs).length;
+  return !n ? "" : n >= list.length*0.5 ? "most" : "some";
+}
+const blowTail = b => !b ? "" : b === "most" ? ", with blowing snow" : ", with blowing snow at times";
+function chillWords(list){
+  const f = list.filter(h => h.feels != null && h.temp != null && h.temp - h.feels >= 3).map(h => h.feels);
+  const lo = f.length ? Math.min(...f) : null;
+  return lo != null && lo <= (CONFIG.units === "metric" ? -18 : 0) ? " Wind chill as low as " + String(lo).replace("-", "−") + deg + "." : "";
+}
 function partExtras(list, fallback){
   const winds = list.filter(h => h.wind != null);
   const top = winds.length ? winds.reduce((a, h) => h.wind > a.wind ? h : a) : null;
   const gusts = list.map(h => h.gust).filter(v => v != null);
   const pd = top ? { wind: top.wind, dir: top.dir, gust: gusts.length ? Math.max(...gusts) : null } : fallback;
-  let s = windWords(list, pd);
+  let s = chillWords(list) + windWords(list, pd);
   const sp = spanPop(list);
   const pop = sp != null ? sp : fallback.pop;
   if(pop != null && popTier(pop) !== "none"){
@@ -854,7 +880,11 @@ function partExtras(list, fallback){
     const amts = list.map(h => h.amt).filter(v => v != null);
     const wet = list.filter(wetHour);
     const kind = wet.length ? wmo(wet[0].code).precip : wmo(fallback.code).precip;
-    s += amountWords({ amt: amts.length ? amts.reduce((a, b) => a + b, 0) : fallback.amt }, kind);
+    const depth = snowDepth(list), snows = depth != null && depth >= SNOW_MIN();
+    /* rain and snow in the same part: the rain sentence leaves the snow's water out */
+    const liq = snows && list.some(h => h.rain != null) ? list.map(h => h.rain).filter(v => v != null) : amts;
+    s += amountWords({ amt: liq.length ? liq.reduce((a, b) => a + b, 0) : fallback.amt }, kind);
+    if(snows || (depth != null && kind === "snow" && wet.length)) s += snowWords(depth, pop);
   }
   return s;
 }
@@ -894,7 +924,7 @@ function dayText(i){
     parts.push("<b>" + esc(dayName) + ":</b> " + s);
   }
   if(nightHrs.length >= 4){
-    const lo = Math.min(...nightHrs.map(h => h.temp));
+    const lo = d.loPart === false && isFinite(d.lo) ? d.lo : Math.min(...nightHrs.map(h => h.temp));
     const s = partSky(nightHrs, true) + " Low around " + lo + deg + "." +
               partExtras(nightHrs, { pop: null, amt: null, code: d.code });
     parts.push("<b>" + esc(nightName) + ":</b> " + s);
